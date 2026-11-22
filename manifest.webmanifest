@@ -1,0 +1,20 @@
+{
+  "id": "./",
+  "name": "Composition — CAFOP Supérieur de Daloa",
+  "short_name": "CAFOP Composition",
+  "description": "Plateforme d'évaluation en ligne du CAFOP Supérieur de Daloa : compositions, devoirs et résultats.",
+  "lang": "fr",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#EEF0EA",
+  "theme_color": "#1B2A4A",
+  "categories": ["education"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
