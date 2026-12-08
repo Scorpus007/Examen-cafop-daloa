@@ -314,6 +314,42 @@ table.results tr:hover{background:var(--paper);}
   .role-toggle button{font-size:.82rem; padding:9px 4px;}
   .login-card form > .btn{width:100%; justify-content:center;}
 }
+
+/* ---- Mathématiques : formules, énoncé commun, case résultat, barre d'outils ---- */
+.question-card .enonce, .corr-item .corr-enonce, .enonce-commun, .consigne-question, .apercu-maths { white-space: pre-wrap; }
+.katex { font-size: 1.1em; }
+.katex-display { margin: .5em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.maths-bloc { display: block; text-align: center; }
+.maths-brut { font-family: var(--font-mono); font-size: .92em; color: var(--ink-soft); }
+.enonce-commun { background: var(--line-soft); border-left: 4px solid var(--accent); border-radius: 4px; padding: 12px 14px; margin: 0 0 16px; font-size: .98rem; line-height: 1.55; color: var(--ink); }
+.enonce-commun img { display: block; max-width: 100%; margin: 10px auto 0; border-radius: 4px; border: 1px solid var(--line); background: #fff; }
+.consigne-question { font-size: .9rem; color: var(--ink-soft); margin: -12px 0 18px; line-height: 1.5; }
+.question-card img.figure-question { display: block; margin: 0 auto 18px; background: #fff; }
+.calcul-ligne { display: flex; align-items: center; gap: 10px; }
+.calcul-ligne input { flex: 1; min-width: 0; padding: 11px 13px; font-size: 1.1rem; font-family: var(--font-mono); border: 1px solid var(--line); border-radius: 4px; }
+.calcul-unite { font-family: var(--font-display); font-size: 1.1rem; color: var(--ink-soft); white-space: nowrap; }
+.clavier-calcul { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.clavier-calcul button { min-width: 52px; min-height: 44px; font-size: 1.15rem; border: 1px solid var(--line); background: var(--surface, #fff); color: var(--ink); border-radius: 6px; cursor: pointer; }
+.clavier-calcul button:active { background: var(--line-soft); }
+.lecture-calcul { font-size: .86rem; color: var(--ink-faint); margin-top: 8px; min-height: 1.3em; }
+.lecture-calcul.alerte { color: #b3261e; }
+.aide-calcul { font-size: .8rem; color: var(--ink-faint); margin-top: 4px; }
+.barre-maths { border: 1px solid var(--line); border-radius: 6px; background: var(--line-soft); padding: 6px 10px; margin: 0 0 16px; position: sticky; top: 0; z-index: 4; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.barre-maths .barre-maths-titre { width: 100%; text-align: left; background: none; border: 0; font: inherit; font-weight: 600; color: var(--ink); padding: 6px 0; cursor: pointer; }
+.barre-maths .groupe { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; align-items: center; }
+.barre-maths .titre { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-faint); width: 100%; }
+.barre-maths .groupe button { min-width: 36px; height: 36px; padding: 0 10px; border: 1px solid var(--line); background: #fff; border-radius: 5px; font-size: .95rem; cursor: pointer; color: var(--ink); }
+.barre-maths .groupe button:hover { border-color: var(--accent); }
+.barre-maths .aide-maths { font-size: .8rem; color: var(--ink-soft); margin: 0 0 6px; line-height: 1.5; }
+.barre-maths code { background: #fff; padding: 1px 5px; border-radius: 3px; border: 1px solid var(--line); font-size: .85em; }
+.apercu-option { padding: 3px 9px; border: 1px dashed var(--line); border-radius: 4px; background: #fff; color: var(--ink); white-space: nowrap; font-size: .95rem; }
+.apercu-maths { margin: 8px 0 0; padding: 9px 12px; border: 1px dashed var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-size: 1rem; line-height: 1.5; }
+.apercu-maths .etiquette { display: block; font-size: .68rem; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-faint); margin-bottom: 3px; }
+@media (max-width: 640px) {
+  .barre-maths { position: static; }
+  .enonce-commun { padding: 10px 12px; }
+}
+
 </style>
 </head>
 <body>
@@ -499,6 +535,369 @@ const TYPES_CORRECTION_MANUELLE = ["reponse_longue", "depot_fichier"];
 function typeLabel(id) { const t = TYPES.find(t => t.id === id); return t ? t.label : id; }
 
 // ============================================================
+// MATHS : formules (KaTeX chargé à la demande) et lecture des nombres
+// ============================================================
+// Dans un texte, tout ce qui est entre $ … $ est une formule (entre $$ … $$ : formule centrée).
+// L'enseignant n'a pas besoin de connaître LaTeX : la « notation simple » ci-dessous est
+// convertie avant l'affichage (3/4 -> fraction, 10^3 -> puissance, 2,5 -> virgule décimale…).
+
+// Découpe un texte en morceaux : texte simple, formule en ligne ($…$) ou centrée ($$…$$).
+// Un dollar précédé d'une barre oblique inverse (\$) reste un simple dollar.
+function decouperMaths(texte) {
+  const s = String(texte == null ? "" : texte);
+  const out = [];
+  let tampon = "";
+  let i = 0;
+  const vider = () => { if (tampon) { out.push({ t: "txt", v: tampon }); tampon = ""; } };
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "\\" && s[i + 1] === "$") { tampon += "$"; i += 2; continue; }
+    if (c === "$") {
+      if (s[i + 1] === "$") {
+        const fin = s.indexOf("$$", i + 2);
+        if (fin > i + 2) { vider(); out.push({ t: "bloc", v: s.slice(i + 2, fin) }); i = fin + 2; continue; }
+      } else if (s[i + 1] !== undefined && !/\s/.test(s[i + 1])) {
+        // Formule en ligne : pas d'espace juste après le premier $ ni juste avant le second, et pas de
+        // chiffre juste après le second. Ainsi « 5$ l'un et 7$ » ou « une variable commence par $ »
+        // restent du texte ordinaire.
+        let j = i + 1, trouve = -1;
+        while (j < s.length && s[j] !== "\n") {
+          if (s[j] === "\\") { j += 2; continue; }
+          if (s[j] === "$") {
+            if (!/\s/.test(s[j - 1]) && !/\d/.test(s[j + 1] || "")) trouve = j;
+            break;
+          }
+          j++;
+        }
+        if (trouve > i + 1) { vider(); out.push({ t: "ligne", v: s.slice(i + 1, trouve) }); i = trouve + 1; continue; }
+      }
+    }
+    tampon += c; i++;
+  }
+  vider();
+  return out;
+}
+
+const UNITES_MATHS = ["km", "hm", "dam", "dm", "cm", "mm", "m", "kg", "hg", "dag", "g", "mg", "hl", "dal", "dl", "cl", "ml", "l", "L", "hL", "daL", "dL", "cL", "mL", "FCFA", "CFA", "F", "ha", "ca", "h", "min", "s"]
+  .sort((a, b) => b.length - a.length);
+const UNITE_ALT = UNITES_MATHS.join("|");
+// nombre + unité (km/h, m/s, FCFA/kg acceptés ; exposants m², m³, m^2 acceptés)
+const RE_UNITE_MATHS = new RegExp("(\\d)[ \\u00A0]?((?:" + UNITE_ALT + ")(?:\\/(?:" + UNITE_ALT + "))?)(²|³|\\^\\{?\\d+\\}?)?(?![A-Za-z])([ \\u00A0]+(?=\\d))?", "g");
+
+// Convertit la « notation simple » d'une formule en LaTeX que KaTeX comprend.
+function adoucirMaths(src) {
+  const parties = String(src).split(/(\\(?:text|mathrm|mbox|textbf|textit|operatorname)\{[^{}]*\})/);
+  return parties.map((p, idx) => {
+    if (idx % 2 === 1) return p;                       // \text{…} : intact
+    let t = p;
+    t = t.replace(/(^|[^\\])%/g, "$1\\%");              // % est un commentaire en LaTeX
+    t = t.replace(RE_UNITE_MATHS, (m, chiffre, unite, puiss, espace) => {
+      let exp = "";
+      if (puiss) exp = puiss === "²" ? "^{2}" : puiss === "³" ? "^{3}" : (/\{/.test(puiss) ? puiss : "^{" + puiss.slice(1) + "}");
+      return chiffre + "\\,\\text{" + unite + "}" + exp + (espace ? "\\;" : "");
+    });
+    t = t.replace(/(\d)[ \u00A0\u202F](?=\d{3}(?!\d))/g, "$1\\,");   // 1 250 000 : espaces fines
+    t = t.replace(/(\d),(?=\d)/g, "$1{,}");                          // 2,5 : virgule décimale sans espace
+    t = t.replace(/(\d+(?:\{,\}\d+|\.\d+)?)\/(\d+(?:\{,\}\d+|\.\d+)?)/g, "\\frac{$1}{$2}");
+    t = t.replace(/\^(-?\d+)/g, "^{$1}").replace(/_(\d+)/g, "_{$1}");
+    for (let k = 0; k < 3; k++) {
+      t = t.replace(/(?:sqrt|racine)\(([^()]*)\)/g, "\\sqrt{$1}").replace(/√\(([^()]*)\)/g, "\\sqrt{$1}");
+    }
+    t = t.replace(/√(\d+(?:\.\d+)?)/g, "\\sqrt{$1}");
+    t = t.replace(/<=/g, "\\leq ").replace(/>=/g, "\\geq ").replace(/!=/g, "\\neq ").replace(/~=/g, "\\approx ").replace(/->/g, "\\to ");
+    t = t.replace(/(\d)\s+x\s+(?=\d)/g, "$1 \\times ").replace(/\*/g, "\\times ");
+    return t;
+  }).join("");
+}
+
+// Lit un nombre écrit par un élève ou un enseignant : 12,5 · 12.5 · 1 250 · 3/4 · 2 3/4 · -7 · 25 %
+// Renvoie un nombre, ou null si le texte n'est pas un nombre.
+function lireNombre(brut) {
+  let t = String(brut == null ? "" : brut).replace(/−/g, "-").replace(/%\s*$/, "").trim();
+  if (!t) return null;
+  const mixte = t.match(/^(-?\d+)[ \u00A0\u202F]+(\d+)\/(\d+)$/);
+  if (mixte && Number(mixte[2]) < Number(mixte[3]) && Number(mixte[3]) !== 0) {
+    const ent = Number(mixte[1]), f = Number(mixte[2]) / Number(mixte[3]);
+    return t.charAt(0) === "-" ? ent - f : ent + f;
+  }
+  t = t.replace(/[\s\u00A0\u202F]/g, "").replace(/,/g, ".");
+  const frac = t.match(/^(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)$/);
+  if (frac) {
+    const b = parseFloat(frac[2]);
+    if (b === 0) return null;
+    const v = parseFloat(frac[1]) / b;
+    return isFinite(v) ? v : null;
+  }
+  if (/^-?(\d+(\.\d*)?|\.\d+)$/.test(t)) {
+    const v = parseFloat(t);
+    return isFinite(v) ? v : null;
+  }
+  return null;
+}
+
+// Écrit un nombre à la française : 1250,5 -> « 1 250,5 »
+function ecrireNombre(n) {
+  if (n == null || !isFinite(n)) return "";
+  const arrondi = Number(Number(n).toPrecision(10));
+  if (/e/i.test(String(arrondi))) return String(arrondi).replace(".", ",");
+  const [ent, dec] = String(arrondi).split(".");
+  const signe = ent.charAt(0) === "-" ? "-" : "";
+  const chiffres = signe ? ent.slice(1) : ent;
+  const groupes = chiffres.replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  return signe + groupes + (dec ? "," + dec : "");
+}
+
+
+// ============================================================
+// MATHS — composants (affichage des formules, barre d'outils, figure d'exercice)
+// ============================================================
+// KaTeX n'est téléchargé que si un texte contient une formule ($…$) : les devoirs
+// sans maths ne coûtent rien de plus en données mobiles.
+let _promesseKatex = null;
+function chargerKatex() {
+  if (window.katex) return Promise.resolve(window.katex);
+  if (_promesseKatex) return _promesseKatex;
+  _promesseKatex = new Promise((resolve, reject) => {
+    if (!document.querySelector("link[data-katex]")) {
+      const l = document.createElement("link");
+      l.rel = "stylesheet"; l.href = "katex.css"; l.setAttribute("data-katex", "1");
+      document.head.appendChild(l);
+    }
+    const s = document.createElement("script");
+    s.src = "katex.min.js"; s.async = true;
+    s.onload = () => (window.katex ? resolve(window.katex) : reject(new Error("katex absent")));
+    s.onerror = () => { _promesseKatex = null; if (s.parentNode) s.parentNode.removeChild(s); reject(new Error("katex introuvable")); };
+    document.head.appendChild(s);
+  });
+  return _promesseKatex;
+}
+// Demande aux polices de formules de se télécharger tout de suite (et non à la première
+// formule rencontrée) : si la connexion se coupe en cours de devoir, tout reste lisible.
+function prechargerPolicesKatex() {
+  if (window.__policesKatex || !window.katex) return;
+  window.__policesKatex = true;
+  try {
+    const d = document.createElement("div");
+    d.setAttribute("aria-hidden", "true");
+    d.style.cssText = "position:absolute;left:-10000px;top:0;opacity:0;pointer-events:none;";
+    d.innerHTML = window.katex.renderToString("\\frac{a}{b}+\\sqrt{x}-\\left(\\frac{1}{2}\\right)\\mathbf{A}\\mathit{b}\\mathbb{R}\\,\\text{é}\\,\\widehat{ABC}", { throwOnError: false, output: "html", strict: "ignore" });
+    document.body.appendChild(d);
+    setTimeout(() => { if (d.parentNode) d.parentNode.removeChild(d); }, 10000);
+  } catch (e) { /* sans importance */ }
+}
+// Vrai si une chaîne du devoir (énoncé, options, texte à trous…) contient réellement une formule
+function contientFormuleProfond(v, niveau) {
+  if (niveau > 6) return false;
+  if (typeof v === "string") return contientFormule(v);
+  if (Array.isArray(v)) return v.some(x => contientFormuleProfond(x, niveau + 1));
+  if (v && typeof v === "object") return Object.keys(v).some(k => contientFormuleProfond(v[k], niveau + 1));
+  return false;
+}
+function prechargerMathsSiBesoin(questions) {
+  try { if (!contientFormuleProfond(questions || [], 0)) return; } catch (e) { return; }
+  chargerKatex().then(prechargerPolicesKatex).catch(() => {});
+}
+function contientFormule(x) { return typeof x === "string" && x.indexOf("$") !== -1 && decouperMaths(x).some(m => m.t !== "txt"); }
+// Énoncé à montrer dans une liste : pour un texte à trous, le texte lui-même (trous remplacés par « …… »)
+function enonceAffichable(q) {
+  if (q.enonce && String(q.enonce).trim()) return q.enonce;
+  if (q.type === "texte_trous" && q.donnees && q.donnees.texte_affiche) return String(q.donnees.texte_affiche).replace(/___\d+___/g, "……");
+  return "(texte à trous)";
+}
+// Texte sans les signes $ (pour les endroits où une formule ne peut pas s'afficher, comme une liste déroulante)
+function texteSansMaths(s) { return decouperMaths(s).map(m => m.v).join(""); }
+
+function formuleHtml(src, bloc) {
+  try {
+    return window.katex.renderToString(adoucirMaths(src), {
+      displayMode: !!bloc, throwOnError: false, errorColor: "#b3261e", strict: "ignore", trust: false,
+      output: "html", maxSize: 30, maxExpand: 500,
+    });
+  } catch (e) { return null; }
+}
+
+// Affiche un texte dont certains passages sont des formules ($…$).
+function MathsInterne({ texte }) {
+  const s = texte == null ? "" : String(texte);
+  const morceaux = s.indexOf("$") === -1 ? null : decouperMaths(s);
+  const aFormule = !!morceaux && morceaux.some(m => m.t !== "txt");
+  const [, relancer] = useState(0);
+  useEffect(() => {
+    if (!aFormule || window.katex) return;
+    let annule = false, essais = 0;
+    const tenter = () => chargerKatex()
+      .then(() => { if (!annule) relancer(x => x + 1); })
+      .catch(() => { if (!annule && essais < 3) { essais += 1; setTimeout(tenter, 3000 * essais); } });
+    tenter();
+    return () => { annule = true; };
+  }, [aFormule]);
+  if (!aFormule) return morceaux ? morceaux.map(m => m.v).join("") : s;   // « \$ » devient un simple $
+  return React.createElement(React.Fragment, null, morceaux.map((m, i) => {
+    if (m.t === "txt") return React.createElement(React.Fragment, { key: i }, m.v);
+    const html = window.katex ? formuleHtml(m.v, m.t === "bloc") : null;
+    if (html) return <span key={i} className={m.t === "bloc" ? "maths-bloc" : "maths-ligne"} dangerouslySetInnerHTML={{ __html: html }} />;
+    return <span key={i} className="maths-brut">{m.t === "bloc" ? "$$" + m.v + "$$" : "$" + m.v + "$"}</span>;
+  }));
+}
+const Maths = React.memo(MathsInterne);
+
+// Aperçu en direct sous un champ de l'éditeur (n'apparaît que si le texte contient une formule)
+function ApercuMaths({ texte }) {
+  if (!contientFormule(texte)) return null;
+  return (
+    <div className="apercu-maths"><span className="etiquette">Aperçu</span><Maths texte={texte} /></div>
+  );
+}
+
+// ------------------------------------------------------------
+// Barre d'outils de l'éditeur : insère un symbole ou un modèle de formule
+// à l'endroit du curseur, dans le dernier champ où l'on a cliqué.
+// ------------------------------------------------------------
+let _dernierChampMaths = null;
+if (!window.__suiviChampsMaths) {
+  window.__suiviChampsMaths = true;
+  document.addEventListener("focusin", e => {
+    const t = e.target;
+    if (t && t.getAttribute && t.getAttribute("data-maths") === "1") _dernierChampMaths = t;
+  });
+}
+const SYMBOLES_MATHS = ["×", "÷", "±", "≠", "≈", "≤", "≥", "²", "³", "√", "π", "°", "∞", "→", "∥", "⊥", "∠", "△", "½", "¼", "¾"];
+// ‹ … › entoure le texte d'exemple, sélectionné après l'insertion pour être remplacé en tapant.
+const MODELES_MATHS = [
+  { nom: "Fraction", code: "‹3/4›", formule: true },
+  { nom: "Fraction (lettres)", code: "\\frac{‹x+1›}{2}", formule: true },
+  { nom: "Puissance", code: "‹10^3›", formule: true },
+  { nom: "Racine", code: "sqrt(‹16›)", formule: true },
+  { nom: "Nombre mixte", code: "‹2\\,3/4›", formule: true },
+  { nom: "Pourcentage", code: "‹25›%", formule: true },
+  { nom: "Mesure", code: "‹12,5 cm›", formule: true },
+  { nom: "Angle", code: "\\widehat{‹ABC›}", formule: true },
+  { nom: "Vecteur", code: "\\overrightarrow{‹AB›}", formule: true },
+  { nom: "Opération posée", code: "$$\\begin{array}{rr} & ‹345› \\\\ + & 28 \\\\ \\hline & \\ldots \\end{array}$$", formule: false },
+  { nom: "Tableau", code: "$$\\begin{array}{|c|c|c|}\\hline ‹\\text{Élève}› & \\text{A} & \\text{B} \\\\ \\hline \\text{Note} & 12 & 15 \\\\ \\hline \\end{array}$$", formule: false },
+];
+function insererDansChamp(champ, code, enFormule) {
+  if (!champ || !document.body.contains(champ)) return false;
+  const val = champ.value;
+  const a = champ.selectionStart == null ? val.length : champ.selectionStart;
+  const b = champ.selectionEnd == null ? a : champ.selectionEnd;
+  const avant = val.slice(0, a), choisi = val.slice(a, b), apres = val.slice(b);
+  const dansFormule = ((avant.replace(/\\\$/g, "").match(/\$/g) || []).length % 2) === 1;
+  let morceau = code;
+  if (enFormule && !dansFormule) morceau = "$" + code + "$";
+  const m1 = morceau.indexOf("‹"), m2 = morceau.indexOf("›");
+  let texte, d, f;
+  if (m1 >= 0 && m2 > m1) {
+    const milieu = choisi || morceau.slice(m1 + 1, m2);
+    texte = morceau.slice(0, m1) + milieu + morceau.slice(m2 + 1);
+    d = a + m1; f = d + milieu.length;
+  } else { texte = morceau; d = f = a + morceau.length; }
+  const proto = champ.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(champ, avant + texte + apres);
+  champ.dispatchEvent(new Event("input", { bubbles: true }));
+  champ.focus();
+  try { champ.setSelectionRange(d, f); } catch (e) { /* champ sans sélection possible */ }
+  return true;
+}
+function BarreMaths() {
+  const [ouverte, setOuverte] = useState(() => { try { return localStorage.getItem("cafop_outils_maths") !== "ferme"; } catch (e) { return true; } });
+  const [message, setMessage] = useState("");
+  function basculer() {
+    const v = !ouverte;
+    setOuverte(v);
+    try { localStorage.setItem("cafop_outils_maths", v ? "ouvert" : "ferme"); } catch (e) { /* sans importance */ }
+  }
+  function inserer(code, enFormule) {
+    if (!insererDansChamp(_dernierChampMaths, code, enFormule)) setMessage("Cliquez d'abord dans le champ (énoncé, option, texte…) où vous voulez insérer.");
+    else setMessage("");
+  }
+  const garderFocus = e => e.preventDefault();
+  return (
+    <div className="barre-maths">
+      <button type="button" className="barre-maths-titre" onClick={basculer} aria-expanded={ouverte}>
+        Σ Symboles et formules {ouverte ? "▴" : "▾"}
+      </button>
+      {ouverte && (
+        <div>
+          <div className="groupe">
+            <span className="titre">Symboles (s'écrivent tels quels dans le texte)</span>
+            {SYMBOLES_MATHS.map(s => (
+              <button type="button" key={s} onMouseDown={garderFocus} onClick={() => inserer(s, false)}>{s}</button>
+            ))}
+          </div>
+          <div className="groupe">
+            <span className="titre">Formules (s'affichent en belle écriture mathématique)</span>
+            {MODELES_MATHS.map(m => (
+              <button type="button" key={m.nom} onMouseDown={garderFocus} onClick={() => inserer(m.code, m.formule)}>{m.nom}</button>
+            ))}
+          </div>
+          <p className="aide-maths">
+            Une formule s'écrit entre deux signes dollar, sans espace après le premier ni avant le second : <code>$3/4$</code>{" "}
+            donne une fraction, <code>$10^3$</code> une puissance, <code>$sqrt(16)$</code> une racine, <code>$12,5 cm$</code> une mesure bien écrite.{" "}
+            Cliquez dans un champ, puis sur un bouton : le modèle est inséré au curseur, avec un exemple à remplacer. Pour écrire un vrai signe dollar, tapez <code>\$</code>.
+          </p>
+          {message && <div className="error-msg" style={{ marginBottom: 0 }}>{message}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Import d'une figure (image) — utilisé pour l'énoncé commun d'un exercice.
+function ChampFigure({ valeur, onChange, etiquette, onOccupe }) {
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState("");
+  async function televerser(fichier) {
+    if (!fichier) return;
+    if (!fichier.type.startsWith("image/")) { setErreur("Choisissez un fichier image (jpg, png, gif…)."); return; }
+    if (fichier.size > TAILLE_MAX_ORIGINE_MO * 1024 * 1024) { setErreur("Image trop volumineuse (" + TAILLE_MAX_ORIGINE_MO + " Mo maximum)."); return; }
+    setErreur("");
+    setEnCours(true); if (onOccupe) onOccupe(true);
+    try {
+      const prepare = await reduireImage(fichier);
+      if (prepare.size > TAILLE_MAX_IMAGE_MO * 1024 * 1024) {
+        setErreur("Image trop volumineuse (" + TAILLE_MAX_IMAGE_MO + " Mo maximum après compression).");
+        return;
+      }
+      const chemin = Date.now() + "-" + uid() + "-" + prepare.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const { error } = await sb.storage.from(BUCKET_IMAGES_QUESTIONS).upload(chemin, prepare, { contentType: prepare.type, cacheControl: "31536000" });
+      if (error) throw error;
+      const { data } = sb.storage.from(BUCKET_IMAGES_QUESTIONS).getPublicUrl(chemin);
+      onChange(data.publicUrl);
+    } catch (err) {
+      setErreur("Échec de l'envoi de l'image. Vérifiez votre connexion et réessayez.");
+    } finally {
+      setEnCours(false); if (onOccupe) onOccupe(false);
+    }
+  }
+  return (
+    <div className="field">
+      <label>{etiquette}</label>
+      <input type="file" accept="image/*" onChange={e => televerser(e.target.files[0])} disabled={enCours} />
+      {enCours && <p style={{ fontSize: ".82rem", color: "var(--ink-faint)", marginTop: 6 }}>Envoi de l'image en cours…</p>}
+      {erreur && <div className="error-msg" style={{ marginTop: 6 }}>{erreur}</div>}
+      {valeur && !enCours && (
+        <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 12 }}>
+          <img src={valeur} alt="Aperçu de la figure" style={{ maxWidth: 180, maxHeight: 120, borderRadius: 4, border: "1px solid var(--line)" }} />
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => onChange("")}>Retirer la figure</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Énoncé commun d'un exercice (texte + figure), répété au-dessus de chacune de ses questions.
+function EnonceCommun({ q }) {
+  if (!q.section_description && !q.section_image_url) return null;
+  return (
+    <div className="enonce-commun">
+      {q.section_description && <div><Maths texte={q.section_description} /></div>}
+      {q.section_image_url && <img src={q.section_image_url} alt="Figure de l'exercice" />}
+    </div>
+  );
+}
+
+// ============================================================
 // THÈMES VISUELS DES DEVOIRS
 // ============================================================
 // Le concepteur d'un devoir choisit un thème ; il est appliqué à la page de
@@ -630,6 +1029,7 @@ function corrigerLocal(type, rep, ok) {
     }
     if (type === "vrai_faux") return typeof rep.valeur === "boolean" && rep.valeur === ok.valeur;
     if (type === "calcul" && ok.tolerance != null && !Number.isNaN(Number(ok.tolerance))) {
+      if (rep.valeur == null) return false;
       const v = Number(rep.valeur);
       return Number.isFinite(v) && Math.abs(v - Number(ok.valeur)) <= Number(ok.tolerance);
     }
@@ -682,7 +1082,13 @@ function reponseLisible(q, rep) {
     if (q.type === "qcm" || q.type === "image" || q.type === "video") return (Array.isArray(rep) && rep.length) ? texteOptions(q, rep) : vide;
     if (q.type === "vrai_faux") return rep.valeur === true ? "Vrai" : rep.valeur === false ? "Faux" : vide;
     if (q.type === "reponse_courte" || q.type === "reponse_longue") return (rep.texte || "").trim() || vide;
-    if (q.type === "calcul") return (rep.valeur == null || Number.isNaN(rep.valeur)) ? vide : String(rep.valeur);
+    if (q.type === "calcul") {
+      const saisie = (rep.saisie || "").trim();
+      if (rep.valeur == null || Number.isNaN(rep.valeur)) return saisie ? saisie + " (non reconnu)" : vide;
+      const lu = ecrireNombre(rep.valeur);
+      const unite = d.unite ? " " + d.unite : "";
+      return (saisie && saisie.replace(/[\s\u00A0]/g, "") !== lu.replace(/[\s\u00A0]/g, "") ? saisie + "  →  " : "") + lu + unite;
+    }
     if (q.type === "association") {
       const paires = d.paires || [];
       return paires.map(p => { const c = paires.find(x => x.id === rep[p.id]); return p.gauche + " → " + (c ? c.droite : "—"); }).join("  ·  ");
@@ -703,7 +1109,7 @@ function attendueLisible(q) {
     if (q.type === "qcm" || q.type === "image" || q.type === "video") return texteOptions(q, ok);
     if (q.type === "vrai_faux") return ok.valeur ? "Vrai" : "Faux";
     if (q.type === "reponse_courte") return (ok.reponses_acceptees || []).join("  /  ");
-    if (q.type === "calcul") return String(ok.valeur) + (ok.tolerance ? "  (± " + ok.tolerance + ")" : "");
+    if (q.type === "calcul") return ecrireNombre(Number(ok.valeur)) + (d.unite ? " " + d.unite : "") + (Number(ok.tolerance) ? "  (± " + ecrireNombre(Number(ok.tolerance)) + ")" : "");
     if (q.type === "association") return (d.paires || []).map(p => p.gauche + " → " + p.droite).join("  ·  ");
     if (q.type === "classement") return texteOptionsClassement(q, ok);
     if (q.type === "texte_trous") return Object.keys(ok).map(k => k + ") " + (ok[k] || []).join(" / ")).join("  ·  ");
@@ -1151,8 +1557,9 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
       : [{ id: uid(), texte: "" }, { id: uid(), texte: "" }, { id: uid(), texte: "" }]
   );
   const [texteTrousBrut, setTexteTrousBrut] = useState(e0.texteTrousBrut || "");
-  const [calculValeur, setCalculValeur] = useState(rc0.valeur != null ? String(rc0.valeur) : "");
-  const [calculTolerance, setCalculTolerance] = useState(rc0.tolerance != null ? String(rc0.tolerance) : "0");
+  const [calculValeur, setCalculValeur] = useState(rc0.valeur != null ? String(rc0.valeur).replace(".", ",") : "");
+  const [calculTolerance, setCalculTolerance] = useState(rc0.tolerance != null && Number(rc0.tolerance) !== 0 ? String(rc0.tolerance).replace(".", ",") : "");
+  const [calculUnite, setCalculUnite] = useState(d0.unite || "");
   const [formatsAcceptes, setFormatsAcceptes] = useState(d0.formats_acceptes || ".pdf,.docx,.xlsx,.jpg,.png");
   const [erreurLocale, setErreurLocale] = useState("");
 
@@ -1205,8 +1612,9 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
       donnees = { texte_affiche: parsed.texte_affiche, nb_trous: parsed.nb_trous };
       reponse_correcte = parsed.correct;
     } else if (type === "calcul") {
-      donnees = {};
-      reponse_correcte = { valeur: parseFloat(calculValeur), tolerance: parseFloat(calculTolerance || "0") };
+      donnees = calculUnite.trim() ? { unite: calculUnite.trim() } : {};
+      const tol = calculTolerance.trim() === "" ? 0 : lireNombre(calculTolerance);
+      reponse_correcte = { valeur: lireNombre(calculValeur), tolerance: tol == null ? 0 : tol };
     }
     return {
       ordre, type, enonce, description: description || null, image_url: imageUrl || null,
@@ -1231,7 +1639,11 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
     if (type === "association") return pairesRemplies().length >= 2 ? null : "Remplissez au moins deux paires complètes (élément de gauche et de droite).";
     if (type === "classement") return itemsRemplis().length >= 2 ? null : "Remplissez au moins deux éléments à classer.";
     if (type === "texte_trous") return /\{\{[^}]+\}\}/.test(texteTrousBrut) ? null : "Encadrez au moins un mot avec {{ }} pour créer un trou et sa bonne réponse.";
-    if (type === "calcul") return calculValeur !== "" ? null : "Indiquez le résultat attendu.";
+    if (type === "calcul") {
+      if (lireNombre(calculValeur) == null) return "Indiquez le résultat attendu sous forme de nombre (ex. 12,5) ou de fraction (ex. 3/4).";
+      if (calculTolerance.trim() !== "" && (lireNombre(calculTolerance) == null || lireNombre(calculTolerance) < 0)) return "La tolérance doit être un nombre positif (ex. 0,01), ou laissez la case vide.";
+      return null;
+    }
     return null; // reponse_longue, depot_fichier : correction manuelle, pas de bonne réponse à saisir ici
   }
 
@@ -1246,13 +1658,16 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
         ))}
       </div>
 
+      <BarreMaths />
       <div className="field">
         <label>Énoncé</label>
-        <textarea value={enonce} onChange={e => setEnonce(e.target.value)} placeholder="Rédigez la consigne de la question…" />
+        <textarea data-maths="1" value={enonce} onChange={e => setEnonce(e.target.value)} placeholder="Rédigez la consigne de la question… (une formule s'écrit entre $ : $3/4$)" />
+        <ApercuMaths texte={enonce} />
       </div>
       <div className="field">
         <label>Consigne complémentaire (facultatif — affichée sous l'énoncé)</label>
-        <input type="text" value={description} onChange={e => setDescription(e.target.value)} placeholder="ex. Justifiez votre réponse en une phrase." />
+        <input type="text" data-maths="1" value={description} onChange={e => setDescription(e.target.value)} placeholder="ex. Justifiez votre réponse en une phrase." />
+        <ApercuMaths texte={description} />
       </div>
 
       {type === "video" ? (
@@ -1263,7 +1678,7 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
         </div>
       ) : (
         <div className="field">
-          <label>{type === "image" ? "Image de la question (obligatoire pour ce type — importez un fichier)" : "Image jointe (facultatif — importez un fichier)"}</label>
+          <label>{type === "image" ? "Image de la question (obligatoire pour ce type — importez un fichier)" : "Figure ou image jointe (facultatif — affichée sous l'énoncé ; importez un fichier)"}</label>
           <input type="file" accept="image/*" onChange={e => televerserImage(e.target.files[0])} disabled={televersementEnCours} />
           {televersementEnCours && <p style={{ fontSize: ".82rem", color: "var(--ink-faint)", marginTop: 6 }}>Envoi de l'image en cours…</p>}
           {erreurTeleversement && <div className="error-msg" style={{ marginTop: 6 }}>{erreurTeleversement}</div>}
@@ -1292,8 +1707,9 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
                   const val = e.target.checked;
                   setOptions(options.map((x, xi) => xi === i ? { ...x, correcte: val } : (multiple ? x : { ...x, correcte: false })));
                 }} />
-              <input type="text" placeholder={"Option " + (i + 1)} value={o.texte}
+              <input type="text" data-maths="1" placeholder={"Option " + (i + 1)} value={o.texte}
                 onChange={e => setOptions(options.map((x, xi) => xi === i ? { ...x, texte: e.target.value } : x))} />
+              {contientFormule(o.texte) && <span className="apercu-option"><Maths texte={o.texte} /></span>}
               {options.length > 2 && (
                 <button type="button" className="btn btn-sm btn-danger" onClick={() => setOptions(options.filter((_, xi) => xi !== i))}>✕</button>
               )}
@@ -1339,10 +1755,11 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
           <label>Paires à associer</label>
           {paires.map((p, i) => (
             <div className="opt-row" key={p.id}>
-              <input type="text" placeholder="Élément (gauche)" value={p.gauche}
+              <input type="text" data-maths="1" placeholder="Élément (gauche)" value={p.gauche}
                 onChange={e => setPaires(paires.map((x, xi) => xi === i ? { ...x, gauche: e.target.value } : x))} />
+              {contientFormule(p.gauche) && <span className="apercu-option"><Maths texte={p.gauche} /></span>}
               <span style={{ color: "var(--ink-faint)" }}>↔</span>
-              <input type="text" placeholder="Correspond à (droite)" value={p.droite}
+              <input type="text" data-maths="1" placeholder="Correspond à (droite)" value={p.droite}
                 onChange={e => setPaires(paires.map((x, xi) => xi === i ? { ...x, droite: e.target.value } : x))} />
               {paires.length > 2 && (
                 <button type="button" className="btn btn-sm btn-danger" onClick={() => setPaires(paires.filter((_, xi) => xi !== i))}>✕</button>
@@ -1359,8 +1776,9 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
           {items.map((it, i) => (
             <div className="opt-row" key={it.id}>
               <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink-faint)", width: 18 }}>{i + 1}</span>
-              <input type="text" value={it.texte}
+              <input type="text" data-maths="1" value={it.texte}
                 onChange={e => setItems(items.map((x, xi) => xi === i ? { ...x, texte: e.target.value } : x))} />
+              {contientFormule(it.texte) && <span className="apercu-option"><Maths texte={it.texte} /></span>}
               <button type="button" className="btn btn-sm btn-outline" onClick={() => deplacerItem(i, -1)} disabled={i === 0}>↑</button>
               <button type="button" className="btn btn-sm btn-outline" onClick={() => deplacerItem(i, 1)} disabled={i === items.length - 1}>↓</button>
               {items.length > 2 && (
@@ -1375,16 +1793,35 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
       {type === "texte_trous" && (
         <div className="field">
           <label>Texte — encadrez chaque trou avec {"{{ }}"}, séparez les variantes acceptées par «/»</label>
-          <textarea value={texteTrousBrut} onChange={e => setTexteTrousBrut(e.target.value)}
+          <textarea data-maths="1" value={texteTrousBrut} onChange={e => setTexteTrousBrut(e.target.value)}
             placeholder={"La capitale politique de la Côte d'Ivoire est {{Yamoussoukro}}, fondée sous l'impulsion de {{Félix Houphouët-Boigny/Houphouët-Boigny}}."} />
-          {texteTrousBrut && <div className="info-msg">Aperçu : {parseTexteTrous(texteTrousBrut).texte_affiche}</div>}
+          {texteTrousBrut && <div className="info-msg">Aperçu : <Maths texte={parseTexteTrous(texteTrousBrut).texte_affiche} /></div>}
         </div>
       )}
 
       {type === "calcul" && (
-        <div className="row">
-          <div className="field"><label>Résultat attendu</label><input type="number" step="any" value={calculValeur} onChange={e => setCalculValeur(e.target.value)} /></div>
-          <div className="field"><label>Tolérance (± , facultatif)</label><input type="number" step="any" value={calculTolerance} onChange={e => setCalculTolerance(e.target.value)} /></div>
+        <div>
+          <div className="row">
+            <div className="field">
+              <label>Résultat attendu (nombre ou fraction)</label>
+              <input type="text" inputMode="decimal" value={calculValeur} placeholder="ex. 12,5 ou 3/4" onChange={e => setCalculValeur(e.target.value)} />
+              {calculValeur.trim() !== "" && (lireNombre(calculValeur) == null
+                ? <p className="aide-calcul" style={{ color: "#b3261e" }}>Ce n'est pas un nombre : écrivez par exemple 12,5 ou 3/4.</p>
+                : <p className="aide-calcul">Lu : {ecrireNombre(lireNombre(calculValeur))}</p>)}
+            </div>
+            <div className="field">
+              <label>Tolérance ± (facultatif)</label>
+              <input type="text" inputMode="decimal" value={calculTolerance} placeholder="vide = valeur exacte" onChange={e => setCalculTolerance(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Unité affichée (facultatif)</label>
+              <input type="text" data-maths="1" value={calculUnite} placeholder="ex. cm², FCFA, km/h" onChange={e => setCalculUnite(e.target.value)} />
+            </div>
+          </div>
+          <p className="aide-calcul" style={{ marginTop: -8, marginBottom: 14 }}>
+            L'élève peut écrire 12,5 ou 12.5, ou une fraction (3/4) : tout est converti en nombre avant la correction. Si la bonne réponse ne tombe pas juste
+            (ex. 1/3), indiquez une tolérance (ex. 0,01). L'unité s'affiche après la case : l'élève n'a pas à l'écrire.
+          </p>
         </div>
       )}
 
@@ -1415,19 +1852,25 @@ function QuestionEditor({ onSave, onCancel, ordre, existant }) {
 function SectionEditor({ onSave, onCancel, ordre, existant }) {
   const [titre, setTitre] = useState(existant ? existant.enonce : "");
   const [description, setDescription] = useState(existant ? (existant.description || "") : "");
+  const [figure, setFigure] = useState(existant ? (existant.image_url || "") : "");
+  const [occupe, setOccupe] = useState(false);
   const [bareme, setBareme] = useState(existant && existant.points ? String(existant.points) : "");
 
   return (
     <div className="card" style={{ borderLeft: "3px solid var(--accent)" }}>
       <h3 style={{ marginBottom: 16 }}>{existant ? "Modifier la barre de titre" : "Nouvelle barre de titre"}</h3>
+      <BarreMaths />
       <div className="field">
         <label>Titre de l'exercice</label>
         <input type="text" value={titre} onChange={e => setTitre(e.target.value)} placeholder="EXERCICE 1 : CONNAISSANCES GÉNÉRALES" />
       </div>
       <div className="field">
-        <label>Description (facultatif)</label>
-        <input type="text" value={description} onChange={e => setDescription(e.target.value)} placeholder="Consigne générale de l'exercice" />
+        <label>Énoncé commun de l'exercice (facultatif — affiché au-dessus de chacune de ses questions)</label>
+        <textarea data-maths="1" value={description} onChange={e => setDescription(e.target.value)}
+          placeholder={"Consigne générale, ou données d'un problème : Un commerçant achète 12 sacs de riz à 15 000 F l'un. Il revend le tout 210 000 F."} />
+        <ApercuMaths texte={description} />
       </div>
+      <ChampFigure etiquette="Figure de l'exercice (facultatif — affichée sous l'énoncé commun)" valeur={figure} onChange={setFigure} onOccupe={setOccupe} />
       <div className="field">
         <label>Barème total de l'exercice (facultatif)</label>
         <input type="number" step="any" value={bareme} onChange={e => setBareme(e.target.value)} placeholder="ex. 10" />
@@ -1437,9 +1880,9 @@ function SectionEditor({ onSave, onCancel, ordre, existant }) {
         </p>
       </div>
       <div style={{ display: "flex", gap: 10 }}>
-        <button type="button" className="btn btn-accent" disabled={!titre.trim()}
-          onClick={() => onSave({ ordre, type: "section", enonce: titre, description: description || null, image_url: null, points: parseFloat(bareme) || 0, temps_limite_secondes: null, donnees: {}, reponse_correcte: {} })}>
-          Enregistrer
+        <button type="button" className="btn btn-accent" disabled={!titre.trim() || occupe}
+          onClick={() => onSave({ ordre, type: "section", enonce: titre, description: description || null, image_url: figure || null, points: parseFloat(bareme) || 0, temps_limite_secondes: null, donnees: {}, reponse_correcte: {} })}>
+          {occupe ? "Envoi de la figure…" : "Enregistrer"}
         </button>
         <button type="button" className="btn btn-outline" onClick={onCancel}>Annuler</button>
       </div>
@@ -1450,7 +1893,19 @@ function SectionEditor({ onSave, onCancel, ordre, existant }) {
 // ============================================================
 // AFFICHAGE DE QUESTION (élève) — collecte la réponse par type
 // ============================================================
-function QuestionRenderer({ question, onChange, sessionId, apercu }) {
+// Affiche la figure jointe (image) de la question, quel que soit son type ; les types
+// QCM, image et vidéo la présentent eux-mêmes dans leur propre bloc.
+function QuestionRenderer(props) {
+  const q = props.question;
+  const figureSeule = q.image_url && q.type !== "qcm" && q.type !== "image" && q.type !== "video";
+  return (
+    <div>
+      {figureSeule && <img className="figure-question" src={q.image_url} alt="Figure de la question" />}
+      <QuestionRendererInterne {...props} />
+    </div>
+  );
+}
+function QuestionRendererInterne({ question, onChange, sessionId, apercu }) {
   const d = question.donnees || {};
 
   if (question.type === "qcm" || question.type === "image" || question.type === "video") {
@@ -1471,7 +1926,7 @@ function QuestionRenderer({ question, onChange, sessionId, apercu }) {
         {options.map(o => (
           <div key={o.id} className={"choice-row" + (selection.includes(o.id) ? " selected" : "")} onClick={() => toggle(o.id)}>
             <input type={d.multiple ? "checkbox" : "radio"} readOnly checked={selection.includes(o.id)} />
-            <span>{o.texte}</span>
+            <span><Maths texte={o.texte} /></span>
           </div>
         ))}
       </div>
@@ -1500,10 +1955,67 @@ function QuestionRenderer({ question, onChange, sessionId, apercu }) {
 
   if (question.type === "calcul") {
     const [val, setVal] = useState("");
+    const champ = useRef(null);
+    const nombre = lireNombre(val);
+    const caret = useRef(null);
+    // Après chaque insertion par un bouton, le curseur est remis juste après le caractère inséré,
+    // AVANT que l'écran soit redessiné : la frappe suivante tombe donc au bon endroit.
+    React.useLayoutEffect(() => {
+      if (caret.current != null && champ.current) {
+        const p = Math.min(caret.current, champ.current.value.length);
+        try { champ.current.setSelectionRange(p, p); } catch (e) { /* ignoré */ }
+        caret.current = null;
+      }
+    }, [val]);
+    function nettoyer(texte) { return texte.replace(/[^0-9.,\/\-−%\s]/g, ""); }   // seuls chiffres, virgule, point, moins, / et % sont gardés
+    function maj(texte) {
+      const propre = nettoyer(texte);
+      setVal(propre);
+      onChange({ valeur: lireNombre(propre), saisie: propre });
+    }
+    function appliquer(texte, position) {
+      const propre = nettoyer(texte);
+      if (champ.current) champ.current.focus();
+      caret.current = propre === val ? null : Math.min(position, propre.length);
+      setVal(propre);
+      onChange({ valeur: lireNombre(propre), saisie: propre });
+    }
+    function bornes() {
+      const el = champ.current;
+      const a = el && el.selectionStart != null ? el.selectionStart : val.length;
+      const b = el && el.selectionEnd != null ? el.selectionEnd : a;
+      return [a, b];
+    }
+    function inserer(car) {
+      const [a, b] = bornes();
+      appliquer(val.slice(0, a) + car + val.slice(b), a + car.length);
+    }
+    function effacer() {
+      const [a, b] = bornes();
+      const debut = a === b ? Math.max(0, a - 1) : a;
+      appliquer(val.slice(0, debut) + val.slice(b), debut);
+    }
+    const lu = nombre == null ? "" : ecrireNombre(nombre);
+    const different = nombre != null && val.replace(/[\s ]/g, "") !== lu.replace(/[\s ]/g, "");
     return (
-      <input type="number" step="any" style={{ width: "100%", padding: "11px 13px", fontSize: "1.05rem", fontFamily: "var(--font-mono)", border: "1px solid var(--line)", borderRadius: 4 }}
-        placeholder="Votre résultat…" value={val}
-        onChange={e => { setVal(e.target.value); onChange({ valeur: parseFloat(e.target.value) }); }} />
+      <div>
+        <div className="calcul-ligne">
+          <input ref={champ} type="text" inputMode="decimal" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+            placeholder="Votre résultat…" value={val} onChange={e => maj(e.target.value)} aria-label="Votre résultat" />
+          {d.unite && <span className="calcul-unite"><Maths texte={d.unite} /></span>}
+        </div>
+        <div className="clavier-calcul">
+          {/* onMouseDown : le champ garde le focus (et le clavier du téléphone reste ouvert) quand on touche un bouton */}
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => inserer(",")} aria-label="virgule">,</button>
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => inserer("-")} aria-label="signe moins">−</button>
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => inserer("/")} aria-label="barre de fraction">/</button>
+          <button type="button" onMouseDown={e => e.preventDefault()} onClick={effacer} aria-label="effacer">⌫</button>
+        </div>
+        <div className={"lecture-calcul" + (val.trim() && nombre == null ? " alerte" : "")}>
+          {val.trim() && nombre == null && "Écrivez un nombre (ex. 12,5) ou une fraction (ex. 3/4)."}
+          {different && "Votre réponse sera lue : " + lu + (d.unite ? " " + texteSansMaths(d.unite) : "")}
+        </div>
+      </div>
     );
   }
 
@@ -1520,11 +2032,11 @@ function QuestionRenderer({ question, onChange, sessionId, apercu }) {
       <div>
         {paires.map(p => (
           <div className="row" key={p.id} style={{ marginBottom: 8, alignItems: "center" }}>
-            <div style={{ flex: 1, padding: "9px 12px", background: "var(--paper)", borderRadius: 4 }}>{p.gauche}</div>
+            <div style={{ flex: 1, padding: "9px 12px", background: "var(--paper)", borderRadius: 4 }}><Maths texte={p.gauche} /></div>
             <select style={{ flex: 1, padding: "9px 12px", border: "1px solid var(--line)", borderRadius: 4 }}
               value={choix[p.id] || ""} onChange={e => selectionner(p.id, e.target.value)}>
               <option value="">— choisir —</option>
-              {droiteShuffle.map(dd => <option key={dd.id} value={dd.id}>{dd.texte}</option>)}
+              {droiteShuffle.map(dd => <option key={dd.id} value={dd.id}>{texteSansMaths(dd.texte)}</option>)}
             </select>
           </div>
         ))}
@@ -1547,7 +2059,7 @@ function QuestionRenderer({ question, onChange, sessionId, apercu }) {
       <div>
         {ordre.map((it, i) => (
           <div className="dragitem" key={it.id}>
-            <span>{i + 1}. {it.texte}</span>
+            <span>{i + 1}. <Maths texte={it.texte} /></span>
             <span className="handles">
               <button type="button" onClick={() => deplacer(i, -1)} disabled={i === 0}>↑</button>
               <button type="button" onClick={() => deplacer(i, 1)} disabled={i === ordre.length - 1}>↓</button>
@@ -1572,7 +2084,7 @@ function QuestionRenderer({ question, onChange, sessionId, apercu }) {
           if (i % 2 === 1) {
             return <input key={i} className="blank-input" value={reponses[part] || ""} onChange={e => maj(part, e.target.value)} />;
           }
-          return <span key={i}>{part}</span>;
+          return <span key={i}><Maths texte={part} /></span>;
         })}
       </p>
     );
@@ -1657,6 +2169,7 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
       }
       const q = await rpc("rpc_questions_examen", { p_token: session.token, p_examen_id: examen.id, p_role: "eleve" });
       setQuestions(q.questions);
+      prechargerMathsSiBesoin(q.questions);
     } catch (e) {
       // Après les reprises automatiques de rpc() : on prévient l'élève (qui peut réessayer)
       // au lieu de le laisser devant un écran de chargement qui ne finira jamais.
@@ -1861,9 +2374,10 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
               {q.section_titre}
             </div>
           )}
-          {q.section_description && <p style={{ fontSize: ".85rem", color: "var(--ink-faint)", marginTop: -6, marginBottom: 14 }}>{q.section_description}</p>}
+          <EnonceCommun q={q} />
           <div className="qnum">Question {index + 1} sur {questions.length} · {q.points} point{q.points > 1 ? "s" : ""} · {typeLabel(q.type)}</div>
-          {q.type !== "texte_trous" && <div className="enonce">{q.enonce}</div>}
+          {q.type !== "texte_trous" && <div className="enonce"><Maths texte={q.enonce} /></div>}
+          {q.description && <div className="consigne-question"><Maths texte={q.description} /></div>}
           <QuestionRenderer key={q.id} question={q} onChange={setReponseCourante} sessionId={sessionId} />
         </div>
       </div>
@@ -1889,11 +2403,11 @@ function ApercuExamen(props) {
 function ApercuInterne({ examen, lignes, onQuitter }) {
   const themeId = examen.theme || THEME_PAR_DEFAUT;
   const [questions] = useState(() => {
-    let titre = null, desc = null;
+    let titre = null, desc = null, fig = null;
     const out = [];
     lignes.forEach(l => {
-      if (l.type === "section") { titre = l.enonce; desc = l.description; return; }
-      out.push(Object.assign({}, l, { section_titre: titre, section_description: desc }));
+      if (l.type === "section") { titre = l.enonce; desc = l.description; fig = l.image_url; return; }
+      out.push(Object.assign({}, l, { section_titre: titre, section_description: desc, section_image_url: fig }));
     });
     return out;
   });
@@ -1986,9 +2500,10 @@ function ApercuInterne({ examen, lignes, onQuitter }) {
                 {q.section_titre}
               </div>
             )}
-            {q.section_description && <p style={{ fontSize: ".85rem", color: "var(--ink-faint)", marginTop: -6, marginBottom: 14 }}>{q.section_description}</p>}
+            <EnonceCommun q={q} />
             <div className="qnum">Question {index + 1} sur {questions.length} · {q.points} point{q.points > 1 ? "s" : ""} · {typeLabel(q.type)}</div>
-            {q.type !== "texte_trous" && <div className="enonce">{q.enonce}</div>}
+            {q.type !== "texte_trous" && <div className="enonce"><Maths texte={q.enonce} /></div>}
+            {q.description && <div className="consigne-question"><Maths texte={q.description} /></div>}
             <QuestionRenderer key={q.id + "-" + tentative} question={q} apercu={true}
               onChange={v => { reponseRef.current = v; }} sessionId="apercu" />
           </div>
@@ -2043,13 +2558,13 @@ function ApercuInterne({ examen, lignes, onQuitter }) {
               <span>Question {d.i + 1} · {typeLabel(d.q.type)}</span>
               <span>{d.manuel ? "correction manuelle" : (d.juste ? d.q.points : 0) + " / " + d.q.points + " pt"}</span>
             </div>
-            <div className="corr-enonce">{d.q.enonce || "(texte à trous)"}</div>
-            <div className="corr-ligne"><b>Votre réponse :</b> {reponseLisible(d.q, d.rep)}</div>
+            <div className="corr-enonce"><Maths texte={enonceAffichable(d.q)} /></div>
+            <div className="corr-ligne"><b>Votre réponse :</b> <Maths texte={reponseLisible(d.q, d.rep)} /></div>
             {d.manuel
               ? <div className="corr-ligne corr-man">À corriger par l'enseignant</div>
               : d.juste
                 ? <div className="corr-ligne corr-ok">✓ Bonne réponse</div>
-                : <div className="corr-ligne"><span className="corr-ko">✗ Réponse attendue :</span> {attendueLisible(d.q)}</div>}
+                : <div className="corr-ligne"><span className="corr-ko">✗ Réponse attendue :</span> <Maths texte={attendueLisible(d.q)} /></div>}
           </div>
         ))}
       </div>
@@ -2354,7 +2869,8 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
           <div key={q.id} style={{ margin: "18px 0 6px", padding: "10px 14px", background: "var(--ink)", color: "#fff", borderRadius: 4, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <strong>{q.enonce}</strong>
-              {q.description && <div style={{ fontSize: ".8rem", opacity: .8 }}>{q.description}</div>}
+              {q.description && <div style={{ fontSize: ".8rem", opacity: .8, whiteSpace: "pre-wrap" }}><Maths texte={q.description} /></div>}
+              {q.image_url && <div style={{ fontSize: ".78rem", opacity: .75 }}>Figure jointe</div>}
               {q.points > 0 && <div style={{ fontSize: ".78rem", opacity: .75, fontFamily: "var(--font-mono)" }}>Barème de l'exercice : {q.points} pt</div>}
             </div>
             {modifiable && (
@@ -2369,7 +2885,7 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
         ) : (
           <div className="question-item" key={q.id}>
             <div className="meta">#{i + 1} · {typeLabel(q.type)} · {q.points} pt · {q.temps_limite_secondes}s{TYPES_CORRECTION_MANUELLE.includes(q.type) ? " · correction manuelle" : ""}</div>
-            <div>{q.enonce || "(texte à trous)"}</div>
+            <div style={{ whiteSpace: "pre-wrap" }}><Maths texte={enonceAffichable(q)} /></div>
             {modifiable && (
               <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
                 <button className="btn btn-sm btn-outline" onClick={() => deplacer(i, -1)} disabled={i === 0}>↑</button>
@@ -2411,6 +2927,33 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
   );
 }
 
+// Réponse écrite par l'élève et réponse attendue (calcul, réponse courte, texte à trous)
+function ReponseBruteEleve({ r }) {
+  const rep = r.reponse_donnee, ok = r.reponse_correcte || {};
+  let eleve = "", attendu = "";
+  try {
+    if (r.type === "calcul") {
+      const saisie = rep && rep.saisie ? String(rep.saisie).trim() : "";
+      const lu = rep && rep.valeur != null ? ecrireNombre(Number(rep.valeur)) : "";
+      eleve = saisie ? (lu && saisie.replace(/[\s\u00A0]/g, "") !== lu.replace(/[\s\u00A0]/g, "") ? saisie + "  →  " + lu : saisie) : lu;
+      attendu = ecrireNombre(Number(ok.valeur)) + (Number(ok.tolerance) ? "  (± " + ecrireNombre(Number(ok.tolerance)) + ")" : "");
+    } else if (r.type === "reponse_courte") {
+      eleve = rep && rep.texte ? String(rep.texte) : "";
+      attendu = (ok.reponses_acceptees || []).join("  /  ");
+    } else if (r.type === "texte_trous") {
+      eleve = rep ? Object.keys(ok).map(k => k + ") " + (String(rep[k] || "").trim() || "—")).join("  ·  ") : "";
+      attendu = Object.keys(ok).map(k => k + ") " + (ok[k] || []).join(" / ")).join("  ·  ");
+    }
+  } catch (e) { /* affichage facultatif */ }
+  if (!eleve && !attendu) return null;
+  return (
+    <div style={{ fontSize: ".85rem", color: "var(--ink-soft)", marginBottom: 8, lineHeight: 1.6 }}>
+      <div><b>Réponse de l'élève :</b> {eleve || <em>aucune</em>}</div>
+      <div><b>Réponse attendue :</b> {attendu}</div>
+    </div>
+  );
+}
+
 function DetailSession({ session, sessionId, onRetour }) {
   const [reponses, setReponses] = useState(null);
   const [liens, setLiens] = useState({});
@@ -2447,7 +2990,7 @@ function DetailSession({ session, sessionId, onRetour }) {
       {!reponses ? <p>Chargement…</p> : reponses.map(r => (
         <div className="question-item" key={r.question_id}>
           <div className="meta">{typeLabel(r.type)} · {r.points} pt{TYPES_CORRECTION_MANUELLE.includes(r.type) ? " · correction manuelle" : ""}</div>
-          <div style={{ marginBottom: 8 }}>{r.question}</div>
+          <div style={{ marginBottom: 8, whiteSpace: "pre-wrap" }}><Maths texte={r.question} /></div>
 
           {r.type === "reponse_longue" && (
             <div style={{ background: "var(--paper)", padding: "10px 12px", borderRadius: 4, marginBottom: 8, whiteSpace: "pre-wrap" }}>
@@ -2472,6 +3015,8 @@ function DetailSession({ session, sessionId, onRetour }) {
               {r.est_correcte == null ? "Sans réponse" : r.est_correcte ? "✓ Correct" : "✗ Incorrect"} · {r.points_obtenus} / {r.points} pt
             </div>
           )}
+
+          {(r.type === "calcul" || r.type === "reponse_courte" || r.type === "texte_trous") && <ReponseBruteEleve r={r} />}
 
           {TYPES_CORRECTION_MANUELLE.includes(r.type) && (
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
