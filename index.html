@@ -215,6 +215,9 @@ table.results tr:hover{background:var(--paper);}
 .install-groupe h4{margin:0 0 6px; font-size:.92rem; font-weight:600;}
 .install-groupe ol{margin:0 0 4px 20px; padding:0; font-size:.88rem; line-height:1.5; color:var(--ink-soft);}
 .install-groupe li{margin-bottom:6px;}
+.mdp-ligne{display:flex; gap:8px; align-items:stretch;}
+.mdp-ligne input{flex:1; min-width:0; font-family:var(--font-mono); font-size:1.05rem; letter-spacing:.06em;}
+.mdp-code{font-family:var(--font-mono); font-size:1.75rem; font-weight:600; letter-spacing:.14em; text-align:center; padding:16px 10px; margin:12px 0; background:var(--line-soft); border:1px dashed var(--ink-faint); border-radius:var(--radius); user-select:all; -webkit-user-select:all; word-break:break-all;}
 @media (max-width: 680px){
   .who{display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px;}
   .who-nom{flex:1 1 100%;}
@@ -3423,6 +3426,141 @@ function AdminDevoirs({ session, onOuvrirEditeur, onOuvrirResultats }) {
   );
 }
 
+// ============================================================
+// REINITIALISATION D'UN MOT DE PASSE (espace administrateur)
+// ============================================================
+// Donne un nouveau mot de passe à un élève ou à un enseignant qui a oublié le sien.
+// Le compte n'est PAS supprimé : résultats, copies, devoirs et classes restent rattachés
+// au même compte ; seul le mot de passe est remplacé (fonction SQL
+// rpc_admin_reinitialiser_mot_de_passe, réservée aux administrateurs). Cet appel n'est
+// volontairement pas dans APPELS_REPETABLES : il n'est jamais rejoué automatiquement.
+const ALPHABET_MDP = "abcdefghjkmnpqrstuvwxyz23456789"; // 31 signes, sans i l o 0 1 (faciles à confondre)
+function genererMotDePasseProvisoire() {
+  const sortie = [];
+  const limite = 256 - (256 % ALPHABET_MDP.length); // tirage sans biais
+  while (sortie.length < 8) {
+    const octets = new Uint8Array(16);
+    window.crypto.getRandomValues(octets);
+    for (const o of octets) {
+      if (o < limite && sortie.length < 8) sortie.push(ALPHABET_MDP[o % ALPHABET_MDP.length]);
+    }
+  }
+  return sortie.join("");
+}
+
+// Message affiché dans la fenêtre : refus explicite du serveur (déjà en français), fonction SQL pas
+// encore installée dans la base, ou panne technique (réseau coupé, serveur saturé).
+function messageReinit(err) {
+  const m = String((err && err.message) || "");
+  if (err && err.data) return m;
+  if (/could not find the function|schema cache|PGRST202/i.test(m)) {
+    return "La fonction de réinitialisation n'est pas encore installée dans la base : exécutez d'abord le fichier « migration_v9_reinit_mdp.sql » dans Supabase (SQL Editor).";
+  }
+  if (/unavailable|gateway/i.test(m)) {
+    return "Le serveur est très sollicité ou votre connexion est coupée. Patientez quelques secondes, puis réessayez.";
+  }
+  return messageClair(err);
+}
+
+function ReinitMotDePasse({ session, cible, onFermer }) {
+  // cible = { role: "eleve" | "enseignant", matricule, nom, prenom }
+  const [motDePasse, setMotDePasse] = useState(() => genererMotDePasseProvisoire());
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState("");
+  const [termine, setTermine] = useState(null); // mot de passe enregistré : affiché une seule fois
+  const [copie, setCopie] = useState("");
+  const codeRef = useRef(null);
+  const quiEst = ((cible.prenom ? cible.prenom + " " : "") + (cible.nom || "")).trim() || cible.matricule;
+  const estMoiMeme = cible.role === "enseignant" && cible.matricule === session.matricule;
+
+  async function valider(e) {
+    e.preventDefault();
+    const mdp = motDePasse.trim();
+    if (mdp.length < 6) { setErreur("Le mot de passe doit contenir au moins 6 caractères."); return; }
+    setEnCours(true); setErreur("");
+    try {
+      await rpc("rpc_admin_reinitialiser_mot_de_passe", { p_token: session.token, p_role: cible.role, p_matricule: cible.matricule, p_nouveau_mot_de_passe: mdp });
+      setTermine(mdp);
+    } catch (err) {
+      setErreur(messageReinit(err));
+    } finally {
+      setEnCours(false);
+    }
+  }
+
+  async function copier() {
+    try {
+      await navigator.clipboard.writeText(termine);
+      setCopie("Copié dans le presse-papiers.");
+    } catch (e) {
+      // Repli : on sélectionne le texte pour que l'administrateur le copie lui-même (Ctrl + C).
+      const zone = codeRef.current;
+      if (zone && window.getSelection) {
+        const plage = document.createRange();
+        plage.selectNodeContents(zone);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(plage);
+      }
+      setCopie("Texte sélectionné : appuyez sur Ctrl + C pour le copier.");
+    }
+  }
+
+  return (
+    <div className="install-fond">
+      <div className="install-fenetre" role="dialog" aria-modal="true" aria-labelledby="reinit-titre">
+        <h3 id="reinit-titre">Réinitialiser le mot de passe</h3>
+        {termine === null ? (
+          <form onSubmit={valider}>
+            <p className="install-intro">
+              <strong>{quiEst}</strong> <span style={{ fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>({cible.matricule})</span><br />
+              Le compte est conservé : résultats, copies et devoirs ne changent pas. Seul le mot de passe est remplacé.
+            </p>
+            {erreur && <div className="error-msg">{erreur}</div>}
+            <div className="field">
+              <label htmlFor="reinit-mdp">Nouveau mot de passe</label>
+              <div className="mdp-ligne">
+                <input id="reinit-mdp" type="text" value={motDePasse} onChange={e => setMotDePasse(e.target.value)}
+                  autoFocus onFocus={e => e.target.select()} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+                <button type="button" className="btn btn-sm btn-outline" disabled={enCours} onClick={() => setMotDePasse(genererMotDePasseProvisoire())}>Générer un autre</button>
+              </div>
+            </div>
+            <div className="info-msg">
+              Proposé automatiquement : vous pouvez le remplacer par un mot de passe de votre choix (6 caractères minimum).{" "}
+              {estMoiMeme
+                ? "Il s'agit de votre propre compte : votre session actuelle reste ouverte."
+                : "Si cette personne est connectée en ce moment, elle sera déconnectée et devra se reconnecter avec ce nouveau mot de passe."}
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="btn btn-outline" disabled={enCours} onClick={onFermer}>Annuler</button>
+              <button className="btn btn-accent" disabled={enCours}>{enCours ? "Enregistrement…" : "Réinitialiser"}</button>
+            </div>
+          </form>
+        ) : (
+          <div>
+            <div className="info-msg" style={{ background: "var(--success-soft)", color: "var(--success)" }}>
+              Mot de passe réinitialisé. Le compte de {quiEst} est conservé.
+            </div>
+            <p className="install-intro" style={{ marginBottom: 0 }}>Nouveau mot de passe à communiquer à la personne :</p>
+            <div className="mdp-code" ref={codeRef}>{termine}</div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" className="btn btn-sm btn-outline" onClick={copier}>Copier</button>
+              {copie && <span style={{ fontSize: ".8rem", color: "var(--ink-soft)" }}>{copie}</span>}
+            </div>
+            <p className="install-intro" style={{ marginTop: 14 }}>
+              Notez-le maintenant : il ne sera plus affiché une fois cette fenêtre fermée. La personne peut se connecter tout de suite
+              avec son matricule <strong style={{ fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>{cible.matricule}</strong> et ce mot de passe.
+            </p>
+            <div style={{ textAlign: "right" }}>
+              <button className="btn btn-accent" onClick={onFermer}>Terminé</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AdminEleves({ session }) {
   const [classes, setClasses] = useState(null);
   const [classeActive, setClasseActive] = useState("");
@@ -3437,6 +3575,7 @@ function AdminEleves({ session }) {
   const [nouveau, setNouveau] = useState({ matricule: "", nom: "", prenom: "", classe: "" });
   const [importEnCours, setImportEnCours] = useState(false);
   const [rapportImport, setRapportImport] = useState(null);
+  const [reinit, setReinit] = useState(null); // élève dont on réinitialise le mot de passe
   const fileRef = useRef(null);
 
   async function chargerClasses() {
@@ -3544,6 +3683,8 @@ function AdminEleves({ session }) {
       {erreur && <div className="error-msg">{erreur}</div>}
       {confirmation && <div className="info-msg" style={{ background: "var(--success-soft)", color: "var(--success)" }}>{confirmation}</div>}
 
+      {reinit && <ReinitMotDePasse session={session} cible={reinit} onFermer={() => setReinit(null)} />}
+
       <div className="card">
         <h3>Classes</h3>
         <div className="qtype-grid">
@@ -3639,8 +3780,11 @@ function AdminEleves({ session }) {
                     <td>{el.prenom}</td>
                     <td>{el.classe}</td>
                     <td>{el.compte_cree ? <span className="note-badge note-ok">créé</span> : <span style={{ fontSize: ".78rem", color: "var(--ink-faint)" }}>non créé</span>}</td>
-                    <td style={{ display: "flex", gap: 6 }}>
+                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button className="btn btn-sm btn-outline" onClick={() => setEdition({ matricule: el.matricule, nom: el.nom, prenom: el.prenom, classe: el.classe })}>Modifier</button>
+                      {el.compte_cree && (
+                        <button className="btn btn-sm btn-outline" onClick={() => setReinit({ role: "eleve", matricule: el.matricule, nom: el.nom, prenom: el.prenom })}>Réinitialiser le mot de passe</button>
+                      )}
                       <button className="btn btn-sm btn-danger" onClick={() => supprimer(el.matricule)}>Retirer</button>
                     </td>
                   </tr>
@@ -3658,6 +3802,7 @@ function AdminEnseignants({ session }) {
   const [liste, setListe] = useState(null);
   const [erreur, setErreur] = useState("");
   const [actionMatricule, setActionMatricule] = useState(null);
+  const [reinit, setReinit] = useState(null); // enseignant dont on réinitialise le mot de passe
 
   async function charger() {
     try {
@@ -3696,14 +3841,18 @@ function AdminEnseignants({ session }) {
               <td>{ens.nb_examens}</td>
               <td>{ens.est_admin ? <span className="note-badge note-ok">Administrateur</span> : <span style={{ fontSize: ".78rem", color: "var(--ink-faint)" }}>Enseignant</span>}</td>
               <td>
-                <button className="btn btn-sm btn-outline" disabled={actionMatricule === ens.matricule} onClick={() => basculerAdmin(ens)}>
-                  {ens.est_admin ? "Retirer l'accès admin" : "Promouvoir administrateur"}
-                </button>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button className="btn btn-sm btn-outline" disabled={actionMatricule === ens.matricule} onClick={() => basculerAdmin(ens)}>
+                    {ens.est_admin ? "Retirer l'accès admin" : "Promouvoir administrateur"}
+                  </button>
+                  <button className="btn btn-sm btn-outline" onClick={() => setReinit({ role: "enseignant", matricule: ens.matricule, nom: ens.nom, prenom: ens.prenom })}>Réinitialiser le mot de passe</button>
+                </div>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {reinit && <ReinitMotDePasse session={session} cible={reinit} onFermer={() => setReinit(null)} />}
     </div>
   );
 }
