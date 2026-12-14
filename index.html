@@ -284,6 +284,24 @@ table.results tr:hover{background:var(--paper);}
 .corr-ok{color:var(--success); font-weight:600;}
 .corr-ko{color:var(--accent-deep); font-weight:600;}
 .corr-man{color:var(--warning); font-weight:600;}
+/* ---- Options de l'examen, bouton du bip, alarme anti-fraude (niveau très avancé) ---- */
+.choix-option{display:flex; align-items:flex-start; gap:9px; font-weight:400; font-size:.9rem; color:var(--ink); margin-bottom:8px; cursor:pointer;}
+.choix-option input{margin-top:3px; flex:none;}
+.btn-son{font-size:1.05rem; line-height:1; color:#fff; background:transparent; border:1.5px solid rgba(255,255,255,.35); border-radius:var(--radius); padding:5px 10px; cursor:pointer;}
+.btn-son[aria-pressed="true"]{opacity:.65;}
+.corr-section{background:var(--surface); color:var(--ink); border-radius:4px; padding:10px 14px; margin:14px 0 8px;}
+.corr-section .enonce-commun{margin:8px 0 0;}
+.alarme-fraude{position:fixed; inset:0; z-index:10000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:24px; text-align:center; color:#fff; background:#B3001B; overflow:auto; animation:alarme-pulse 1.2s ease-in-out infinite alternate;}
+@keyframes alarme-pulse{from{background:#B3001B;}to{background:#7A0014;}}
+.alarme-fraude .alarme-icone{font-size:4.6rem; line-height:1;}
+.alarme-fraude h2{color:#fff; font-size:2.1rem; letter-spacing:.05em; margin:0;}
+.alarme-fraude p{max-width:520px; margin:6px auto 0; color:#fff; font-size:1rem; line-height:1.5;}
+.alarme-fraude .alarme-motif{font-weight:700; font-size:1.12rem;}
+.alarme-fraude .alarme-bouton{margin-top:14px; background:#fff; color:#7A0014; font-weight:700; border:none; min-height:48px; padding:12px 22px;}
+.alarme-fraude .alarme-bouton:disabled{opacity:.7;}
+@media (prefers-reduced-motion: reduce){ .alarme-fraude{animation:none;} }
+.exam-maximal .question-card{-webkit-user-select:none; user-select:none; -webkit-touch-callout:none;}
+.exam-maximal .question-card input, .exam-maximal .question-card textarea{-webkit-user-select:text; user-select:text;}
 /* ============================================================
    RESPONSIVE — smartphone (Android/iOS) et petites fenêtres
    ============================================================ */
@@ -391,7 +409,7 @@ let signalerSessionExpiree = null; // branché par le composant App
 const APPELS_REPETABLES = new Set([
   "rpc_login", "rpc_examens_disponibles", "rpc_demarrer_session", "rpc_questions_examen",
   "rpc_soumettre_reponse", "rpc_terminer_session",
-  "rpc_mes_examens", "rpc_obtenir_examen", "rpc_liste_classes", "rpc_resultats_examen", "rpc_detail_session",
+  "rpc_mes_examens", "rpc_obtenir_examen", "rpc_liste_classes", "rpc_resultats_examen", "rpc_detail_session", "rpc_ma_copie",
   "rpc_admin_stats_globales", "rpc_admin_tous_examens", "rpc_admin_classes_avec_effectif",
   "rpc_admin_liste_eleves", "rpc_admin_liste_enseignants",
 ]);
@@ -1174,25 +1192,198 @@ function parseTexteTrous(brut) {
 // ============================================================
 // CHRONO PAR QUESTION
 // ============================================================
-function Timer({ seconds, onExpire, questionKey }) {
+// ------------------------------------------------------------
+// SONS : bip du minuteur et alarme anti-fraude
+// ------------------------------------------------------------
+// Aucun fichier son n'est téléchargé : le téléphone fabrique les sons lui-même.
+// Un navigateur n'autorise le son qu'après un geste de l'élève (toucher, clic) : on
+// « déverrouille » donc l'audio au bouton « Commencer la composition », puis à chaque
+// toucher. Le bip passe par l'API audio du navigateur ; la sirène est un vrai son joué en
+// boucle (elle reste audible même téléphone en mode silencieux et peut continuer si
+// l'élève quitte l'application), avec un repli sur l'API audio si le téléphone la refuse.
+const Sons = (() => {
+  let ctx = null;
+  let dernierBip = 0;
+  let sireneAudio = null, sireneWeb = null, sireneActive = false, audioDeverrouille = false;
+  let arretIv = null, vibreIv = null;
+
+  function contexte() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try { ctx = new AC(); } catch (e) { ctx = null; return null; }
+    // iPhone : le son doit sortir même si le téléphone est en mode silencieux
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { /* facultatif */ }
+    return ctx;
+  }
+
+  // Sirène : une montée et une descente de 650 à 1350 Hz, 1,6 s, qui boucle sans coupure.
+  function fabriquerWav() {
+    const fe = 22050, duree = 1.6, n = Math.floor(fe * duree);
+    const d = new DataView(new ArrayBuffer(44 + n * 2));
+    const texte = (pos, t) => { for (let i = 0; i < t.length; i++) d.setUint8(pos + i, t.charCodeAt(i)); };
+    texte(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); texte(8, "WAVE");
+    texte(12, "fmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+    d.setUint32(24, fe, true); d.setUint32(28, fe * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+    texte(36, "data"); d.setUint32(40, n * 2, true);
+    let phase = 0;
+    for (let i = 0; i < n; i++) {
+      const f = 1000 + 350 * Math.sin(2 * Math.PI * (i / fe) / duree - Math.PI / 2);
+      phase += 2 * Math.PI * f / fe;
+      const sinus = Math.sin(phase);
+      const v = 0.55 * Math.sign(sinus) + 0.35 * sinus;      // timbre strident, volume fort
+      d.setInt16(44 + i * 2, Math.round(v * 0.95 * 32767), true);
+    }
+    return new Blob([d], { type: "audio/wav" });
+  }
+  function preparerAudio() {
+    if (sireneAudio) return sireneAudio;
+    try {
+      sireneAudio = new Audio(URL.createObjectURL(fabriquerWav()));
+      sireneAudio.loop = true;
+      sireneAudio.preload = "auto";
+    } catch (e) { sireneAudio = null; }
+    return sireneAudio;
+  }
+
+  // À appeler dans un geste de l'élève (bouton, toucher) : autorise ensuite le son.
+  function deverrouiller() {
+    const c = contexte();
+    if (c && c.state !== "running") {
+      try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* le prochain toucher réessaiera */ }
+    }
+    if (!audioDeverrouille && typeof Audio !== "undefined") {
+      const a = preparerAudio();
+      if (a) {
+        audioDeverrouille = true;
+        try {
+          a.muted = true;                          // essai silencieux : il autorise la sirène à sonner plus tard
+          const fin = () => { if (!sireneActive) { try { a.pause(); a.currentTime = 0; } catch (e) { /* idem */ } a.muted = false; } };
+          const p = a.play();
+          if (p && p.then) p.then(fin, () => { audioDeverrouille = false; a.muted = false; }); else fin();
+        } catch (e) { audioDeverrouille = false; }
+      }
+    }
+  }
+
+  function ton(freq, decalage, duree, volume, forme) {
+    const c = contexte();
+    if (!c) return;
+    if (c.state !== "running") {                   // pas encore autorisé : on n'empile rien (sinon rafale au déverrouillage)
+      try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* idem */ }
+      return;
+    }
+    try {
+      const t0 = c.currentTime + decalage;
+      const osc = c.createOscillator(), g = c.createGain();
+      osc.type = forme || "square";
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(volume, t0 + 0.01);
+      g.gain.setValueAtTime(volume, t0 + Math.max(0.011, duree - 0.02));
+      g.gain.linearRampToValueAtTime(0.0001, t0 + duree);
+      osc.connect(g); g.connect(c.destination);
+      osc.start(t0); osc.stop(t0 + duree + 0.02);
+    } catch (e) { /* le son est facultatif */ }
+  }
+  function libre() {                               // jamais deux bips collés (chrono de la question + chrono total)
+    const t = Date.now();
+    if (t - dernierBip < 350) return false;
+    dernierBip = t;
+    return true;
+  }
+  function bip() { if (libre()) ton(880, 0, 0.12, 0.25); }
+  function bipDouble() { if (libre()) { ton(988, 0, 0.12, 0.25); ton(988, 0.2, 0.12, 0.25); } }
+  function bipFin() { dernierBip = Date.now(); ton(523, 0, 0.22, 0.32); ton(523, 0.3, 0.22, 0.32); ton(392, 0.6, 0.7, 0.36); }
+
+  function vibrer(motif) { try { if (navigator.vibrate) navigator.vibrate(motif); } catch (e) { /* non pris en charge */ } }
+
+  function sireneWebAudio() {
+    const c = contexte();
+    if (!c || sireneWeb) return;
+    try {
+      if (c.state !== "running") { const p = c.resume(); if (p && p.catch) p.catch(() => {}); }
+      const osc = c.createOscillator(), lfo = c.createOscillator(), prof = c.createGain(), gain = c.createGain();
+      osc.type = "square"; osc.frequency.value = 1000;
+      lfo.type = "triangle"; lfo.frequency.value = 0.625;
+      prof.gain.value = 350; gain.gain.value = 0.6;
+      lfo.connect(prof); prof.connect(osc.frequency);
+      osc.connect(gain); gain.connect(c.destination);
+      osc.start(); lfo.start();
+      sireneWeb = { osc, lfo };
+    } catch (e) { sireneWeb = null; }
+  }
+  function demarrerSirene(dureeMax) {
+    if (arretIv) clearTimeout(arretIv);
+    arretIv = setTimeout(arreterSirene, dureeMax || 30000);    // la sirène s'arrête seule ; le message reste affiché
+    if (sireneActive) { reprendre(); return; }
+    sireneActive = true;
+    let lue = false;
+    const a = preparerAudio();
+    if (a) {
+      try {
+        a.muted = false; a.currentTime = 0; a.volume = 1;
+        const p = a.play();
+        lue = true;
+        if (p && p.catch) p.catch(() => { if (sireneActive) sireneWebAudio(); });
+      } catch (e) { lue = false; }
+    }
+    if (!lue) sireneWebAudio();
+    vibrer([600, 200, 600, 200, 600]);
+    if (vibreIv) clearInterval(vibreIv);
+    vibreIv = setInterval(() => vibrer([600, 200, 600, 200, 600]), 2300);
+  }
+  // L'élève revient sur la page : si le téléphone a coupé le son pendant son absence, on le relance.
+  function reprendre() {
+    if (!sireneActive) return;
+    if (sireneAudio && sireneAudio.paused) {
+      try { const p = sireneAudio.play(); if (p && p.catch) p.catch(() => sireneWebAudio()); } catch (e) { sireneWebAudio(); }
+    }
+    if (sireneWeb && ctx && ctx.state !== "running") { try { ctx.resume(); } catch (e) { /* idem */ } }
+  }
+  function arreterSirene() {
+    sireneActive = false;
+    if (arretIv) { clearTimeout(arretIv); arretIv = null; }
+    if (vibreIv) { clearInterval(vibreIv); vibreIv = null; }
+    if (sireneAudio) { try { sireneAudio.pause(); sireneAudio.currentTime = 0; } catch (e) { /* idem */ } }
+    if (sireneWeb) { try { sireneWeb.osc.stop(); sireneWeb.lfo.stop(); } catch (e) { /* idem */ } sireneWeb = null; }
+    vibrer(0);
+  }
+  // Essai pour l'enseignant : un bip, le bip de fin, puis la sirène 2,5 s.
+  function essai() {
+    deverrouiller();
+    bip();
+    setTimeout(bipDouble, 700);
+    setTimeout(bipFin, 1500);
+    setTimeout(() => demarrerSirene(2500), 2800);
+  }
+  return { deverrouiller, bip, bipDouble, bipFin, demarrerSirene, arreterSirene, reprendre, vibrer, essai, fabriquerWav, sireneActive: () => sireneActive };
+})();
+
+function Timer({ seconds, onExpire, questionKey, bip }) {
   const [left, setLeft] = useState(seconds);
   // On garde toujours la version la plus récente de onExpire : sans cela, le
   // chrono appellerait la fonction telle qu'elle était au début de la question,
   // c'est-à-dire sans la réponse que l'élève vient de cocher.
   const onExpireRef = useRef(onExpire);
   onExpireRef.current = onExpire;
+  const bipRef = useRef(!!bip);
+  bipRef.current = !!bip;
   useEffect(() => {
     setLeft(seconds);
     const start = Date.now();
+    let dernier = null;               // un seul bip par seconde affichée
     const iv = setInterval(() => {
       const elapsed = Math.floor((Date.now() - start) / 1000);
       const remain = seconds - elapsed;
       if (remain <= 0) {
         setLeft(0);
         clearInterval(iv);
+        if (bipRef.current) Sons.bipFin();
         onExpireRef.current();
       } else {
         setLeft(remain);
+        if (bipRef.current && remain <= 5 && remain !== dernier) { dernier = remain; Sons.bip(); }
       }
     }, 250);
     return () => clearInterval(iv);
@@ -1206,6 +1397,8 @@ function Timer({ seconds, onExpire, questionKey }) {
 function useAntiTriche(actif, niveau, onEvenement) {
   useEffect(() => {
     if (!actif) return;
+    const maximal = niveau === "maximal";
+    const strict = niveau === "avance" || maximal;      // copier / couper / coller / clic droit bloqués et enregistrés
 
     function demanderPleinEcran() {
       const el = document.documentElement;
@@ -1213,41 +1406,167 @@ function useAntiTriche(actif, niveau, onEvenement) {
     }
     demanderPleinEcran();
 
+    // Ce qui n'est pas de la fraude : les 2 premières secondes (le passage en plein écran peut
+    // déplacer le focus), le sélecteur de fichier ouvert pour déposer une copie ou une photo, un clic
+    // dans une vidéo intégrée, la fin du plein écran d'une vidéo.
+    const debut = Date.now();
+    let pauseJusqua = 0;
+    let videoPleinEcran = false;
+    function signaler(type, details) {
+      const maintenant = Date.now();
+      if (maintenant - debut < 2000 || maintenant < pauseJusqua) return;
+      onEvenement(type, details);
+    }
+    function onClic(e) {
+      const t = e.target;
+      if (t && t.tagName === "INPUT" && t.type === "file") pauseJusqua = Date.now() + 90000;
+    }
+    function retourDansLaPage() { if (pauseJusqua > Date.now()) pauseJusqua = Date.now() + 1500; }
+
     function onVisibility() {
-      if (document.hidden) onEvenement("changement_onglet", "L'élève a quitté l'onglet ou minimisé la fenêtre");
+      if (document.hidden) signaler("changement_onglet", "L'élève a quitté l'onglet ou minimisé la fenêtre");
+      else retourDansLaPage();
     }
     function onFullscreenChange() {
-      if (!document.fullscreenElement) onEvenement("sortie_plein_ecran", "Sortie du mode plein écran");
+      const fe = document.fullscreenElement;
+      if (fe) { videoPleinEcran = fe !== document.documentElement; return; }
+      if (videoPleinEcran) { videoPleinEcran = false; return; }
+      signaler("sortie_plein_ecran", "Sortie du mode plein écran");
     }
-    function onBlur() { onEvenement("perte_focus", "La fenêtre a perdu le focus"); }
+    function onBlur() {
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (a && a.tagName === "IFRAME") return;
+        signaler("perte_focus", "La fenêtre a perdu le focus");
+      }, 0);
+    }
     function blockEvent(nom) {
-      return (e) => { e.preventDefault(); if (niveau === "avance") onEvenement(nom, "Tentative de " + nom); };
+      return (e) => { e.preventDefault(); if (strict) onEvenement(nom, "Tentative de " + nom); };
     }
     const onCopy = blockEvent("copier");
     const onCut = blockEvent("couper");
     const onPaste = blockEvent("coller");
     const onContext = blockEvent("clic_droit");
 
+    // Niveau maximal : raccourcis qui servent à tricher (outils de développement, code source,
+    // impression, enregistrement de la page), capture d'écran, impression, glisser-déposer.
+    function onKeyDown(e) {
+      const k = String(e.key || "").toLowerCase();
+      const ctrl = e.ctrlKey || e.metaKey;
+      let nom = null;
+      if (k === "f12") nom = "touche F12 (outils de développement)";
+      else if ((ctrl && e.shiftKey && (k === "i" || k === "j" || k === "c")) || (e.metaKey && e.altKey && (k === "i" || k === "j" || k === "c"))) nom = "raccourci des outils de développement";
+      else if (ctrl && k === "u") nom = "affichage du code source de la page";
+      else if (ctrl && k === "p") nom = "impression de la page";
+      else if (ctrl && k === "s") nom = "enregistrement de la page";
+      if (nom) { e.preventDefault(); onEvenement("raccourci_interdit", "Tentative : " + nom); }
+    }
+    function onKeyUp(e) { if (e.key === "PrintScreen") onEvenement("capture_ecran", "Touche Impr. écran (capture d'écran)"); }
+    function onBeforePrint() { onEvenement("impression", "Impression de la page"); }
+    function onDragStart(e) { e.preventDefault(); }
+
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("fullscreenchange", onFullscreenChange);
     window.addEventListener("blur", onBlur);
-    if (niveau === "avance") {
+    window.addEventListener("focus", retourDansLaPage);
+    document.addEventListener("click", onClic, true);
+    if (strict) {
       document.addEventListener("copy", onCopy);
       document.addEventListener("cut", onCut);
       document.addEventListener("paste", onPaste);
       document.addEventListener("contextmenu", onContext);
     }
+    if (maximal) {
+      document.addEventListener("keydown", onKeyDown, true);
+      document.addEventListener("keyup", onKeyUp, true);
+      window.addEventListener("beforeprint", onBeforePrint);
+      document.addEventListener("dragstart", onDragStart);
+    }
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", retourDansLaPage);
+      document.removeEventListener("click", onClic, true);
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("cut", onCut);
       document.removeEventListener("paste", onPaste);
       document.removeEventListener("contextmenu", onContext);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("beforeprint", onBeforePrint);
+      document.removeEventListener("dragstart", onDragStart);
       if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
     };
   }, [actif, niveau]);
+}
+
+// Garde l'écran du téléphone allumé pendant la composition : un écran qui s'éteint tout seul
+// serait pris pour un départ de la page (fausse alerte) et obligerait l'élève à se reconnecter.
+function useVeilleEcran(actif) {
+  useEffect(() => {
+    if (!actif || !navigator.wakeLock) return;
+    let verrou = null, fini = false;
+    async function demander() {
+      try {
+        const v = await navigator.wakeLock.request("screen");
+        if (fini) { v.release().catch(() => {}); return; }
+        if (verrou && verrou !== v) verrou.release().catch(() => {});   // jamais deux verrous à la fois
+        verrou = v;
+      } catch (e) { /* écran non maintenu : sans conséquence */ }
+    }
+    function onVisible() { if (!document.hidden && !fini) demander(); }
+    demander();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      fini = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      if (verrou) verrou.release().catch(() => {});
+    };
+  }, [actif]);
+}
+
+// Message de fraude plein écran (niveau « très avancé ») : sirène + vibration + texte.
+// Il reste affiché jusqu'à ce que l'élève le ferme ; le bouton n'est actif qu'après 5 secondes.
+const MOTIFS_FRAUDE = {
+  changement_onglet: "Vous avez quitté la page de l'examen.",
+  sortie_plein_ecran: "Vous avez quitté le mode plein écran.",
+  perte_focus: "Une autre fenêtre ou application a pris la main sur l'examen.",
+  copier: "Tentative de copier du texte.",
+  couper: "Tentative de couper du texte.",
+  coller: "Tentative de coller du texte.",
+  clic_droit: "Tentative d'ouvrir le menu contextuel (clic droit ou appui long).",
+  raccourci_interdit: "Raccourci clavier interdit (outils de développement, code source, impression ou enregistrement).",
+  capture_ecran: "Tentative de capture d'écran.",
+  impression: "Tentative d'impression de la page.",
+};
+function AlarmeFraude({ fraude, onFermer }) {
+  const [attente, setAttente] = useState(5);
+  useEffect(() => {
+    setAttente(5);                                  // chaque nouvel incident relance la sirène et l'attente
+    Sons.demarrerSirene();
+    const iv = setInterval(() => setAttente(a => (a > 0 ? a - 1 : 0)), 1000);
+    return () => clearInterval(iv);
+  }, [fraude.nb]);
+  useEffect(() => {
+    function retour() { if (!document.hidden) { setAttente(5); Sons.deverrouiller(); Sons.demarrerSirene(); } }
+    document.addEventListener("visibilitychange", retour);
+    return () => { document.removeEventListener("visibilitychange", retour); Sons.arreterSirene(); };
+  }, []);
+  return (
+    <div className="alarme-fraude" role="alertdialog" aria-modal="true" aria-labelledby="alarme-titre" aria-describedby="alarme-texte">
+      <div className="alarme-icone" aria-hidden="true">⚠</div>
+      <h2 id="alarme-titre">FRAUDE DÉTECTÉE</h2>
+      <div id="alarme-texte">
+        {fraude.motifs.map(m => <p key={m} className="alarme-motif">{MOTIFS_FRAUDE[m] || "Action interdite détectée."}</p>)}
+        <p>Cette action est interdite pendant la composition. Elle a été enregistrée et sera signalée à votre enseignant.</p>
+        {fraude.nb > 1 && <p>Incidents détectés depuis le début : {fraude.nb}</p>}
+      </div>
+      <button className="btn alarme-bouton" disabled={attente > 0} onClick={onFermer}>
+        {attente > 0 ? "Patientez " + attente + " s…" : "J'ai compris — reprendre la composition"}
+      </button>
+    </div>
+  );
 }
 
 // ============================================================
@@ -2148,6 +2467,8 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
   const [erreurDemarrage, setErreurDemarrage] = useState("");
   const [erreurFin, setErreurFin] = useState("");
   const [nbEnAttente, setNbEnAttente] = useState(0);
+  const [fraude, setFraude] = useState(null);     // incident anti-triche affiché (niveau maximal)
+  const [muet, setMuet] = useState(false);        // l'élève a coupé le bip du minuteur
   const debutQuestion = useRef(Date.now());
   const finaliseRef = useRef(false);
   const sessionIdRef = useRef(null);
@@ -2160,6 +2481,14 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
   // Anti-rafale du journal anti-triche
   const dernierEvtRef = useRef({});
   const nbEvtRef = useRef(0);
+  const nbManuelRef = useRef(0);          // questions à correction manuelle : la note est alors provisoire
+  const dureeGlobaleSRef = useRef(0);     // durée totale en secondes (0 = pas de limite)
+  const alerteTimerRef = useRef(null);
+  const fraudeRef = useRef(null);         // incident affiché, relu sans attendre le prochain affichage
+  const incidentsRef = useRef(0);         // nombre d'incidents depuis le début de la composition
+  const bipActif = examen.bip_minuteur !== false;
+  const bipRef = useRef(true);
+  bipRef.current = bipActif && !muet;
 
   const demarrer = useCallback(async () => {
     setErreurDemarrage("");
@@ -2168,9 +2497,11 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
       sessionIdRef.current = dep.session_id;
       setSessionId(dep.session_id);
       if (dep.duree_minutes) {
+        dureeGlobaleSRef.current = dep.duree_minutes * 60;
         setDateLimiteGlobale(new Date(dep.debut_a).getTime() + dep.duree_minutes * 60000);
       }
       const q = await rpc("rpc_questions_examen", { p_token: session.token, p_examen_id: examen.id, p_role: "eleve" });
+      nbManuelRef.current = q.questions.filter(x => TYPES_CORRECTION_MANUELLE.includes(x.type)).length;
       setQuestions(q.questions);
       prechargerMathsSiBesoin(q.questions);
     } catch (e) {
@@ -2183,9 +2514,35 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
 
   const niveauAntiTriche = examen.anti_triche_niveau || "avance";
 
+  // Niveau maximal : sirène + vibration + message de fraude, tout de suite. Plusieurs détections
+  // presque simultanées (changement d'onglet + perte de focus) comptent pour un seul incident.
+  const declencherAlarme = useCallback((type) => {
+    Sons.demarrerSirene();
+    const maintenant = Date.now();
+    const f = fraudeRef.current;
+    let suivant;
+    if (f && maintenant - f.dernier < 1500) {
+      suivant = { nb: f.nb, motifs: f.motifs.includes(type) ? f.motifs : f.motifs.concat(type), dernier: maintenant };
+    } else {
+      incidentsRef.current += 1;
+      suivant = { nb: incidentsRef.current, motifs: [type], dernier: maintenant };
+    }
+    fraudeRef.current = suivant;
+    setFraude(suivant);
+  }, []);
+  function fermerAlarme() {
+    Sons.arreterSirene();
+    fraudeRef.current = null;
+    setFraude(null);
+    const el = document.documentElement;      // le bouton est un geste de l'élève : on le remet en plein écran
+    if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  }
+
   const logAntiTriche = useCallback(async (type, details) => {
     setAlerte("Action détectée et enregistrée : " + details);
-    setTimeout(() => setAlerte(""), 3500);
+    if (alerteTimerRef.current) clearTimeout(alerteTimerRef.current);   // l'ancien délai ne doit pas effacer une alerte plus récente
+    alerteTimerRef.current = setTimeout(() => setAlerte(""), 3500);
+    if (niveauAntiTriche === "maximal") declencherAlarme(type);
     if (!sessionId) return;
     // Anti-rafale : le même événement répété en moins de 3 s (collages en série, par
     // exemple) n'est enregistré qu'une fois, et le journal d'une composition est plafonné.
@@ -2199,31 +2556,54 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
   }, [sessionId]);
 
   useAntiTriche(!!sessionId, niveauAntiTriche, logAntiTriche);
+  useVeilleEcran(!!sessionId);
+
+  // Le téléphone n'autorise le son qu'après un geste de l'élève : on le « déverrouille » à chaque toucher.
+  useEffect(() => {
+    const evts = ["click", "touchend", "keydown"];
+    const f = () => Sons.deverrouiller();
+    evts.forEach(n => document.addEventListener(n, f, true));
+    return () => { evts.forEach(n => document.removeEventListener(n, f, true)); Sons.arreterSirene(); };
+  }, []);
 
   useEffect(() => { debutQuestion.current = Date.now(); }, [index]);
 
   // Chrono global de la composition (indépendant du chrono par question)
   useEffect(() => {
     if (!dateLimiteGlobale) return;
+    let dernierBip = null, repere5 = false, repere1 = false;
     const iv = setInterval(() => {
       const restant = Math.max(0, Math.round((dateLimiteGlobale - Date.now()) / 1000));
       setTempsGlobalRestant(restant);
+      if (bipRef.current && restant > 0) {
+        const total = dureeGlobaleSRef.current;
+        if (total > 600 && restant <= 300 && restant > 296 && !repere5) { repere5 = true; Sons.bipDouble(); }       // il reste 5 minutes
+        else if (total > 120 && restant <= 60 && restant > 56 && !repere1) { repere1 = true; Sons.bipDouble(); }   // il reste 1 minute
+        else if (restant <= 10 && restant !== dernierBip) { dernierBip = restant; Sons.bip(); }                     // les 10 dernières secondes
+      }
       if (restant <= 0) {
         clearInterval(iv);
+        if (bipRef.current) Sons.bipFin();
         finaliserExpire();
       }
     }, 1000);
     return () => clearInterval(iv);
   }, [dateLimiteGlobale]);
 
+  // Fin de la composition : on transmet aussi l'identifiant de la copie (pour « voir ma copie »)
+  // et le nombre de questions à correction manuelle (la note est alors provisoire).
+  function terminer(res) {
+    onTermine(Object.assign({}, res, { session_id: sessionIdRef.current, nb_manuel: nbManuelRef.current }));
+  }
+
   async function finaliserExpire() {
     if (finaliseRef.current) return;
     finaliseRef.current = true;
     try {
-      const res = await rpc("rpc_terminer_session", { p_token: session.token, p_session_id: sessionId, p_statut: "expiree" });
-      onTermine(res);
+      const res = await rpc("rpc_terminer_session", { p_token: session.token, p_session_id: sessionIdRef.current, p_statut: "expiree" });
+      terminer(res);
     } catch (e) {
-      onTermine({ note_sur_20: null, score_total: 0, score_max: 0 });
+      terminer({ note_sur_20: null, score_total: 0, score_max: 0 });
     }
   }
 
@@ -2271,7 +2651,7 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
   function tempsEcouleDetecte(e) {
     if (!e || !e.data || e.data.erreur !== "temps_ecoule" || finaliseRef.current) return false;
     finaliseRef.current = true;
-    onTermine(e.data);
+    terminer(e.data);
     return true;
   }
 
@@ -2293,7 +2673,7 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
       catch (e) { if (e.data && e.data.erreur === "temps_ecoule") tempsEcoule = true; }
       if (!tempsEcoule && enAttenteRef.current.size > 0) throw new Error("reponses_en_attente");
       const res = await rpc("rpc_terminer_session", { p_token: session.token, p_session_id: sessionIdRef.current });
-      onTermine(res);
+      terminer(res);
     } catch (e) {
       finaliseRef.current = false;
       setErreurFin("Impossible de joindre le serveur pour enregistrer la fin de votre composition. Vos réponses sont conservées tant que cette page reste ouverte.");
@@ -2348,20 +2728,25 @@ function PassationExamen({ session, examen, onTermine, onAbandon }) {
   const q = questions[index];
 
   return (
-    <EcranTheme themeId={examen.theme} className="exam-shell">
+    <EcranTheme themeId={examen.theme} className={"exam-shell" + (niveauAntiTriche === "maximal" ? " exam-maximal" : "")}>
       <div className="exam-header">
         <span>{examen.titre} — {session.nom} {session.prenom} ({session.matricule})</span>
         <span>Question {index + 1} / {questions.length}</span>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {bipActif && (
+            <button type="button" className="btn-son" aria-pressed={muet} onClick={() => setMuet(m => !m)}
+              title={muet ? "Réactiver le bip du minuteur" : "Couper le bip du minuteur"}>{muet ? "🔕" : "🔔"}</button>
+          )}
           {tempsGlobalRestant != null && (
             <span className={"chrono" + (tempsGlobalRestant <= 60 ? " low" : "")} title="Temps total restant pour la composition">
               Total {fmtChrono(tempsGlobalRestant)}
             </span>
           )}
-          <Timer seconds={q.temps_limite_secondes || 60} questionKey={q.id} onExpire={validerEtSuivant} />
+          <Timer seconds={q.temps_limite_secondes || 60} questionKey={q.id} onExpire={validerEtSuivant} bip={bipActif && !muet} />
         </div>
       </div>
       {alerte && <div className="warning-banner">⚠ {alerte}</div>}
+      {fraude && <AlarmeFraude fraude={fraude} onFermer={fermerAlarme} />}
       {nbEnAttente > 0 && !erreurFin && (
         <div className="reseau-banner">
           Connexion instable : {nbEnAttente} réponse{nbEnAttente > 1 ? "s" : ""} en attente d'envoi. Renvoi automatique en cours, vous pouvez continuer.
@@ -2424,6 +2809,7 @@ function ApercuInterne({ examen, lignes, onQuitter }) {
   const termineRef = useRef(false);
 
   function lancer() {
+    Sons.deverrouiller();
     reponsesRef.current = {};
     reponseRef.current = null;
     termineRef.current = false;
@@ -2493,7 +2879,7 @@ function ApercuInterne({ examen, lignes, onQuitter }) {
           <span>{examen.titre}</span>
           <span>Question {index + 1} / {questions.length}</span>
           {simuler
-            ? <Timer seconds={q.temps_limite_secondes || 60} questionKey={q.id + "-" + tentative} onExpire={suivant} />
+            ? <Timer seconds={q.temps_limite_secondes || 60} questionKey={q.id + "-" + tentative} onExpire={suivant} bip={examen.bip_minuteur !== false} />
             : <span className="chrono" title="Chronomètre désactivé dans l'aperçu">{fmtChrono(q.temps_limite_secondes || 60)}</span>}
         </div>
         <div className="exam-body">
@@ -2594,6 +2980,8 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
   const [galerieOuverte, setGalerieOuverte] = useState(false);
   const [apercuOuvert, setApercuOuvert] = useState(false);
   const [erreurTheme, setErreurTheme] = useState("");
+  const [erreurOptions, setErreurOptions] = useState("");
+  const [infoOptions, setInfoOptions] = useState("");
   const estAdmin = !!session.est_admin;
 
   async function recharger() {
@@ -2688,7 +3076,35 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
       setErreur("");
       setParametresOuverts(false);
       recharger();
-    } catch (e) { setErreur(e.message); }
+    } catch (e) {
+      const m = String(e.message || "");
+      setErreur(/check constraint|anti_triche/i.test(m)
+        ? "Ce niveau anti-triche n'a pas pu être enregistré : la mise à jour de la base (migration_v10_options.sql) n'a pas encore été exécutée dans Supabase."
+        : messageClair(e));
+    }
+  }
+
+  // Options de l'examen (réglables à tout moment, comme le thème) : ce que l'élève voit à la fin, bip du minuteur.
+  async function changerOptions(patch) {
+    const avant = { affichage_resultat: examen.affichage_resultat || "note_seule", bip_minuteur: examen.bip_minuteur !== false };
+    const apres = Object.assign({}, avant, patch);
+    setExamen(Object.assign({}, examen, apres));       // affichage immédiat
+    setErreurOptions("");
+    setInfoOptions("");
+    try {
+      await rpc("rpc_definir_options_examen", {
+        p_token: session.token, p_examen_id: examenId,
+        p_affichage_resultat: apres.affichage_resultat, p_bip_minuteur: apres.bip_minuteur,
+      });
+      setInfoOptions("✓ Option enregistrée");
+      setTimeout(() => setInfoOptions(""), 2500);
+    } catch (e) {
+      setExamen(ex => Object.assign({}, ex, avant));
+      const m = String(e.message || "");
+      setErreurOptions(/rpc_definir_options_examen|schema cache|Could not find|function/i.test(m)
+        ? "L'option n'a pas pu être enregistrée : la mise à jour de la base (migration_v10_options.sql) n'a pas encore été exécutée dans Supabase."
+        : "L'option n'a pas pu être enregistrée : " + messageClair(e));
+    }
   }
 
   function toggleClasse(c) {
@@ -2772,7 +3188,7 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
             <p style={{ color: "var(--ink-soft)", marginBottom: 6 }}>{examen.description}</p>
             <span className={"badge badge-" + examen.statut}>{examen.statut}</span>
             <span style={{ marginLeft: 10, fontSize: ".82rem", color: "var(--ink-faint)" }}>
-              {nbQuestionsReelles} / {MAX_QUESTIONS_PAR_EXAMEN} questions · {examen.tentatives_max} tentative(s) · anti-triche {examen.anti_triche_niveau}
+              {nbQuestionsReelles} / {MAX_QUESTIONS_PAR_EXAMEN} questions · {examen.tentatives_max} tentative(s) · anti-triche {examen.anti_triche_niveau === "maximal" ? "très avancé (alarme)" : examen.anti_triche_niveau}
             </span>
             <div style={{ fontSize: ".82rem", color: "var(--ink-faint)", marginTop: 4 }}>
               Classes : {examen.classes_cibles && examen.classes_cibles.length ? examen.classes_cibles.join(", ") : "toutes les classes"}
@@ -2809,6 +3225,46 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
         {galerieOuverte && <ChoixTheme valeur={examen.theme} onChoisir={choisirTheme} />}
       </div>
 
+      <div className="card">
+        <h3>Options de l'examen</h3>
+        <p style={{ color: "var(--ink-soft)", fontSize: ".88rem", marginBottom: 14 }}>
+          Ces options se règlent à tout moment, même une fois le devoir publié.
+        </p>
+        <div className="field">
+          <label>Quand l'élève a fini de composer, il voit…</label>
+          <label className="choix-option">
+            <input type="radio" name={"aff-" + examenId} checked={(examen.affichage_resultat || "note_seule") === "note_seule"}
+              onChange={() => changerOptions({ affichage_resultat: "note_seule" })} />
+            <span><strong>sa note seulement</strong> — il ne voit pas le détail de sa copie</span>
+          </label>
+          <label className="choix-option">
+            <input type="radio" name={"aff-" + examenId} checked={examen.affichage_resultat === "detail"}
+              onChange={() => changerOptions({ affichage_resultat: "detail" })} />
+            <span><strong>sa note et le détail de sa copie</strong> — ses réponses, les bonnes réponses et la correction</span>
+          </label>
+          {examen.affichage_resultat === "detail" && (
+            <div className="info-msg" style={{ marginTop: 8 }}>
+              Chaque élève verra les bonnes réponses dès qu'il aura terminé : activez cette option quand tous les élèves ont composé
+              {examen.tentatives_max > 1 ? " (plusieurs tentatives sont autorisées : l'élève verra les corrections avant de recommencer)" : ""}.
+            </div>
+          )}
+        </div>
+        <div className="field">
+          <label className="choix-option">
+            <input type="checkbox" checked={examen.bip_minuteur !== false} onChange={e => changerOptions({ bip_minuteur: e.target.checked })} />
+            <span><strong>Bip du minuteur</strong> — bips pendant les 5 dernières secondes de chaque question et à la fin du temps (l'élève peut le couper sur son écran)</span>
+          </label>
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <button type="button" className="btn btn-outline" onClick={() => Sons.essai()}
+            title="Joue un bip, le bip de fin, puis la sirène pendant 2 secondes : baissez le volume avant">
+            🔊 Tester le bip et l'alarme
+          </button>
+          {infoOptions && <span style={{ color: "var(--success)", fontSize: ".85rem" }}>{infoOptions}</span>}
+        </div>
+        {erreurOptions && <div className="error-msg" style={{ marginTop: 12 }}>{erreurOptions}</div>}
+      </div>
+
       {parametresOuverts && modifiable && (
         <div className="card">
           <h3>Paramètres de l'évaluation</h3>
@@ -2842,7 +3298,15 @@ function EditeurExamen({ session, examenId, onRetour, labelRetour, onDuplique })
             <select value={param.anti_triche} onChange={e => setParam({ ...param, anti_triche: e.target.value })}>
               <option value="basique">Basique</option>
               <option value="avance">Avancé</option>
+              <option value="maximal">Très avancé (alarme + message de fraude)</option>
             </select>
+            <p style={{ fontSize: ".82rem", color: "var(--ink-faint)", marginTop: 6 }}>
+              {param.anti_triche === "maximal"
+                ? "Avancé + ALARME : dès qu'une fraude est constatée, le téléphone de l'élève sonne et vibre et un message « FRAUDE DÉTECTÉE » occupe l'écran. Bloque aussi la sélection du texte, l'impression, l'enregistrement de la page et les outils de développement."
+                : param.anti_triche === "avance"
+                  ? "Basique + blocage du copier, du couper, du coller et du clic droit (chaque tentative est enregistrée)."
+                  : "Enregistre les sorties de la page, du plein écran et les pertes de focus."}
+            </p>
           </div>
           <button className="btn btn-accent" onClick={enregistrerParametres}>Enregistrer les paramètres</button>
         </div>
@@ -2957,8 +3421,22 @@ function ReponseBruteEleve({ r }) {
   );
 }
 
+const LIBELLES_EVENEMENTS = {
+  changement_onglet: "A quitté l'onglet ou l'application",
+  sortie_plein_ecran: "A quitté le plein écran",
+  perte_focus: "Fenêtre passée au second plan",
+  copier: "Tentative de copier", couper: "Tentative de couper", coller: "Tentative de coller",
+  clic_droit: "Clic droit / appui long",
+  raccourci_interdit: "Raccourci interdit",
+  capture_ecran: "Capture d'écran", impression: "Impression",
+};
+function heureCourte(iso) {
+  try { return new Date(iso).toLocaleTimeString("fr-FR"); } catch (e) { return ""; }
+}
+
 function DetailSession({ session, sessionId, onRetour }) {
   const [reponses, setReponses] = useState(null);
+  const [journal, setJournal] = useState([]);
   const [liens, setLiens] = useState({});
   const [erreur, setErreur] = useState("");
 
@@ -2966,6 +3444,7 @@ function DetailSession({ session, sessionId, onRetour }) {
     try {
       const d = await rpc("rpc_detail_session", { p_token: session.token, p_session_id: sessionId });
       setReponses(d.reponses);
+      setJournal(d.journal || []);
       setErreur("");
     } catch (e) { setErreur(e.message); }
   }
@@ -2990,6 +3469,17 @@ function DetailSession({ session, sessionId, onRetour }) {
       <button className="linkbtn" style={{ marginBottom: 16 }} onClick={onRetour}>← Retour aux résultats</button>
       <h2>Détail de la composition</h2>
       {erreur && <div className="error-msg">{erreur}</div>}
+      {journal.length > 0 && (
+        <div className="card" style={{ borderLeft: "4px solid var(--accent)" }}>
+          <h3>Alertes anti-triche ({journal.length})</h3>
+          {journal.map((j, i) => (
+            <div key={i} style={{ fontSize: ".85rem", marginBottom: 4 }}>
+              <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink-faint)" }}>{heureCourte(j.a)}</span>{" "}
+              <strong>{LIBELLES_EVENEMENTS[j.type] || j.type}</strong>{j.details ? " — " + j.details : ""}
+            </div>
+          ))}
+        </div>
+      )}
       {!reponses ? <p>Chargement…</p> : reponses.map(r => (
         <div className="question-item" key={r.question_id}>
           <div className="meta">{typeLabel(r.type)} · {r.points} pt{TYPES_CORRECTION_MANUELLE.includes(r.type) ? " · correction manuelle" : ""}</div>
@@ -3137,7 +3627,7 @@ function EspaceEnseignant({ session, onDeconnexion }) {
   if (vue.ecran === "editeur") return (
     <>
       <TopBar session={session} onDeconnexion={onDeconnexion} />
-      <EditeurExamen session={session} examenId={vue.examenId} onRetour={() => { setVue({ ecran: "liste" }); recharger(); }}
+      <EditeurExamen key={vue.examenId} session={session} examenId={vue.examenId} onRetour={() => { setVue({ ecran: "liste" }); recharger(); }}
         onDuplique={nouvelId => { recharger(); setVue({ ecran: "editeur", examenId: nouvelId }); }} />
     </>
   );
@@ -3205,7 +3695,7 @@ function EspaceAdmin({ session, onDeconnexion, onRetour }) {
   if (vue.ecran === "editeur") return (
     <>
       <TopBar session={session} onDeconnexion={onDeconnexion} />
-      <EditeurExamen session={session} examenId={vue.examenId} labelRetour="← Retour à l'espace administrateur"
+      <EditeurExamen key={vue.examenId} session={session} examenId={vue.examenId} labelRetour="← Retour à l'espace administrateur"
         onRetour={() => setVue({ ecran: "liste" })}
         onDuplique={nouvelId => setVue({ ecran: "editeur", examenId: nouvelId })} />
     </>
@@ -3882,11 +4372,79 @@ function TopBar({ session, onDeconnexion }) {
 // ============================================================
 // ESPACE ELEVE
 // ============================================================
+// Détail de SA copie : visible seulement si l'enseignant a choisi « note + détail » (le serveur refuse sinon).
+function CopieEleve({ session, sessionId, themeId, onRetour }) {
+  const [copie, setCopie] = useState(null);
+  const [erreur, setErreur] = useState("");
+  async function charger() {
+    setErreur("");
+    try { setCopie(await rpc("rpc_ma_copie", { p_token: session.token, p_session_id: sessionId })); }
+    catch (e) { setErreur(messageClair(e)); }
+  }
+  useEffect(() => { charger(); }, [sessionId]);
+
+  let sectionPrecedente = null;
+  return (
+    <EcranTheme themeId={themeId} className="exam-shell">
+      <div className="apercu-scroll">
+        <div className="question-card" style={{ textAlign: "center", marginBottom: 18 }}>
+          <h2>Détail de ma copie</h2>
+          {copie && copie.note_sur_20 != null && (
+            <>
+              <div className={"note-badge " + (copie.note_sur_20 >= 10 ? "note-ok" : "note-bas")} style={{ fontSize: "2rem", padding: "10px 26px", display: "inline-block", margin: "14px 0" }}>
+                {copie.note_sur_20} / 20
+              </div>
+              <p style={{ fontSize: ".85rem", color: "var(--ink-faint)" }}>{copie.score_total} points sur {copie.score_max}</p>
+            </>
+          )}
+          <button className="btn btn-accent" style={{ marginTop: 10 }} onClick={onRetour}>← Retour</button>
+        </div>
+        {erreur && <div className="error-msg">{erreur} <button className="linkbtn" onClick={charger}>Réessayer</button></div>}
+        {!copie && !erreur && <p style={{ color: "#fff" }}>Chargement…</p>}
+        {copie && copie.copie.map((q, i) => {
+          const manuel = TYPES_CORRECTION_MANUELLE.includes(q.type);
+          const juste = !manuel && q.est_correcte === true;
+          const enAttente = manuel && !q.corrige_manuellement;
+          const nouvelleSection = q.section_titre && q.section_titre !== sectionPrecedente;
+          sectionPrecedente = q.section_titre || null;
+          return (
+            <React.Fragment key={q.question_id}>
+              {nouvelleSection && (
+                <div className="corr-section">
+                  <strong>{q.section_titre}</strong>
+                  <EnonceCommun q={q} />
+                </div>
+              )}
+              <div className={"corr-item " + (manuel ? (enAttente ? "manuel" : "") : (juste ? "" : "ko"))}>
+                <div className="corr-tete">
+                  <span>Question {i + 1} · {typeLabel(q.type)}</span>
+                  <span>{enAttente ? "en attente de correction" : (Number(q.points_obtenus) || 0) + " / " + q.points + " pt"}</span>
+                </div>
+                <div className="corr-enonce"><Maths texte={enonceAffichable(q)} /></div>
+                {q.image_url && <img src={q.image_url} alt="" style={{ maxWidth: "100%", borderRadius: 4, marginBottom: 8 }} />}
+                <div className="corr-ligne"><b>Votre réponse :</b> <Maths texte={reponseLisible(q, q.reponse_donnee)} /></div>
+                {manuel
+                  ? (enAttente
+                      ? <div className="corr-ligne corr-man">À corriger par l'enseignant</div>
+                      : <div className="corr-ligne corr-ok">Corrigé par l'enseignant</div>)
+                  : juste
+                    ? <div className="corr-ligne corr-ok">✓ Bonne réponse</div>
+                    : <div className="corr-ligne"><span className="corr-ko">✗ Réponse attendue :</span> <Maths texte={attendueLisible(q)} /></div>}
+              </div>
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </EcranTheme>
+  );
+}
+
 function EspaceEleve({ session, onDeconnexion }) {
   const [examens, setExamens] = useState(null);
   const [confirmation, setConfirmation] = useState(null); // examen sélectionné, pas encore démarré
   const [enCours, setEnCours] = useState(null);   // examen en cours de passation
   const [resultatFinal, setResultatFinal] = useState(null);
+  const [voirCopie, setVoirCopie] = useState(false);
   const [erreurListe, setErreurListe] = useState("");
 
   async function recharger() {
@@ -3908,8 +4466,21 @@ function EspaceEleve({ session, onDeconnexion }) {
             ces actions sont enregistrées. Chaque question a son propre chronomètre — une fois le temps
             écoulé, la question suivante s'affiche automatiquement.
           </p>
+          {confirmation.bip_minuteur !== false && (
+            <p style={{ color: "var(--ink-soft)", fontSize: ".88rem" }}>
+              🔔 Un bip retentit pendant les dernières secondes de chaque question : gardez le son de votre téléphone activé.
+            </p>
+          )}
+          {confirmation.anti_triche_niveau === "maximal" && (
+            <div className="error-msg" style={{ marginTop: 6 }}>
+              <strong>Surveillance renforcée.</strong> Toute tentative de fraude (quitter la page, sortir du plein écran, copier-coller,
+              clic droit, capture d'écran…) déclenche aussitôt une <strong>alarme sonore</strong> sur votre téléphone et un message de fraude,
+              et elle est signalée à votre enseignant.
+            </div>
+          )}
           <button className="btn btn-accent" style={{ width: "100%", justifyContent: "center", marginTop: 10 }}
             onClick={() => {
+              Sons.deverrouiller();
               const el = document.documentElement;
               if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
               setEnCours(confirmation);
@@ -3924,20 +4495,43 @@ function EspaceEleve({ session, onDeconnexion }) {
   }
 
   if (enCours) {
-    return <PassationExamen session={session} examen={enCours} onAbandon={() => { setEnCours(null); recharger(); }} onTermine={(res) => { setResultatFinal(Object.assign({}, res, { theme: enCours.theme })); setEnCours(null); }} />;
+    return <PassationExamen session={session} examen={enCours} onAbandon={() => { setEnCours(null); recharger(); }} onTermine={(res) => { setResultatFinal(Object.assign({}, res, { theme: enCours.theme, affichage: enCours.affichage_resultat })); setVoirCopie(false); setEnCours(null); }} />;
   }
 
   if (resultatFinal) {
+    if (voirCopie && resultatFinal.session_id) {
+      return <CopieEleve session={session} sessionId={resultatFinal.session_id} themeId={resultatFinal.theme} onRetour={() => setVoirCopie(false)} />;
+    }
+    const noteConnue = resultatFinal.note_sur_20 != null;
+    // Le détail n'est proposé que si l'enseignant l'a choisi pour ce devoir (le serveur le vérifie aussi).
+    const detailPossible = resultatFinal.affichage === "detail" && !!resultatFinal.session_id && noteConnue;
     return (
       <EcranTheme themeId={resultatFinal.theme} className="center-screen">
         <div className="login-card" style={{ textAlign: "center", maxWidth: 460 }}>
           <h2>Composition terminée</h2>
-          <p style={{ color: "var(--ink-soft)" }}>Votre copie a été corrigée automatiquement.</p>
-          <div className={"note-badge " + (resultatFinal.note_sur_20 >= 10 ? "note-ok" : "note-bas")} style={{ fontSize: "2rem", padding: "10px 26px", display: "inline-block", margin: "16px 0" }}>
-            {resultatFinal.note_sur_20} / 20
-          </div>
-          <p style={{ fontSize: ".85rem", color: "var(--ink-faint)" }}>{resultatFinal.score_total} points sur {resultatFinal.score_max}</p>
-          <button className="btn btn-accent" style={{ marginTop: 12 }} onClick={() => { setResultatFinal(null); recharger(); }}>Retour à mes examens</button>
+          <p style={{ color: "var(--ink-soft)" }}>
+            {resultatFinal.nb_manuel > 0
+              ? "Note provisoire : " + resultatFinal.nb_manuel + " question" + (resultatFinal.nb_manuel > 1 ? "s seront corrigées" : " sera corrigée") + " par votre enseignant."
+              : "Votre copie a été corrigée automatiquement."}
+          </p>
+          {noteConnue ? (
+            <>
+              <div className={"note-badge " + (resultatFinal.note_sur_20 >= 10 ? "note-ok" : "note-bas")} style={{ fontSize: "2rem", padding: "10px 26px", display: "inline-block", margin: "16px 0" }}>
+                {resultatFinal.note_sur_20} / 20
+              </div>
+              <p style={{ fontSize: ".85rem", color: "var(--ink-faint)" }}>{resultatFinal.score_total} points sur {resultatFinal.score_max}</p>
+            </>
+          ) : (
+            <p style={{ margin: "16px 0", color: "var(--ink-soft)" }}>
+              Votre note n'a pas pu être affichée pour le moment (connexion interrompue). Vos réponses envoyées sont enregistrées : votre enseignant vous communiquera votre note.
+            </p>
+          )}
+          {detailPossible && (
+            <div style={{ marginTop: 8 }}>
+              <button className="btn btn-outline" onClick={() => setVoirCopie(true)}>Voir le détail de ma copie</button>
+            </div>
+          )}
+          <button className="btn btn-accent" style={{ marginTop: 12 }} onClick={() => { setResultatFinal(null); setVoirCopie(false); recharger(); }}>Retour à mes examens</button>
         </div>
       </EcranTheme>
     );
