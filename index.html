@@ -17,10 +17,19 @@
 // Met de côté l'invitation d'installation du navigateur (Chrome, Edge, Samsung Internet…) : elle part très tôt,
 // avant que l'application ne soit chargée. Le bouton « Installer l'application » s'en sert ensuite.
 (function () {
-  var etat = window.__cafopInstall = { evt: null, installee: false, abonnes: [] };
+  var etat = window.__cafopInstall = { evt: null, installee: false, encours: false, depuis: 0, abonnes: [] };
   function prevenir() { etat.abonnes.slice().forEach(function (f) { f(); }); }
-  window.addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); etat.evt = e; prevenir(); });
-  window.addEventListener("appinstalled", function () { etat.evt = null; etat.installee = true; prevenir(); });
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault(); etat.evt = e;
+    // Le navigateur propose d'installer : l'application n'est donc pas (ou plus) installée sur cet appareil.
+    try { localStorage.removeItem("cafop_install_faite"); } catch (x) { /* stockage indisponible : sans importance */ }
+    prevenir();
+  });
+  window.addEventListener("appinstalled", function () {
+    etat.evt = null; etat.installee = true; etat.encours = false;
+    try { localStorage.setItem("cafop_install_faite", "1"); } catch (x) { /* stockage indisponible : sans importance */ }
+    prevenir();
+  });
 })();
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -207,12 +216,21 @@ table.results tr:hover{background:var(--paper);}
 .install-btn:hover{background:var(--line-soft); border-color:var(--ink);}
 .install-btn svg{width:16px; height:16px; flex-shrink:0;}
 .install-btn.compact{padding:4px 10px; font-size:.78rem; margin-left:10px;}
+.install-etat{font-size:.82rem; color:var(--ink-soft);}
 .install-bandeau{display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:11px 34px; background:var(--accent-soft); border-bottom:1px solid var(--line); color:var(--ink-soft); font-size:.85rem; line-height:1.4;}
+.install-bandeau.attente{background:var(--warning-soft);}
+.install-bandeau.reussi{background:var(--success-soft);}
 .install-bandeau-texte{flex:1 1 230px; min-width:0;}
 .install-bandeau-texte strong{display:block; color:var(--ink); font-size:.92rem;}
+.install-bandeau-actions{display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px;}
+a.install-btn{text-decoration:none;}
 .install-bandeau .install-btn{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600;}
 .install-bandeau .install-btn:hover{background:var(--accent-deep); border-color:var(--accent-deep);}
 .install-bandeau .linkbtn{margin-left:0;}
+.install-lien{margin-top:12px;}
+.install-diag{margin:6px 0 0; padding:0; list-style:none; font-size:.82rem; color:var(--ink-soft);}
+.install-diag li{display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px dashed var(--line-soft);}
+.install-diag li b{font-weight:600; color:var(--ink); text-align:right;}
 .install-fond{position:fixed; top:0; right:0; bottom:0; left:0; z-index:3000; background:rgba(15,22,40,.55); display:flex; align-items:center; justify-content:center; padding:16px;}
 .install-fenetre{background:var(--surface); color:var(--ink); border-radius:6px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; padding:26px 26px 22px; box-shadow:0 20px 60px rgba(0,0,0,.35); text-align:left;}
 .install-fenetre h3{margin:0 0 8px; font-size:1.2rem;}
@@ -1675,13 +1693,15 @@ function LoginScreen({ onLogin, messageInitial }) {
 // d'emploi adapté à l'appareil. Le bouton n'apparaît ni dans l'application déjà installée, ni pendant
 // une composition : il est placé sur l'écran de connexion, dans la barre du haut et, juste en dessous, dans un
 // bandeau des écrans d'accueil (listes d'examens) — là où l'on arrive après la connexion ou l'inscription.
+// Après l'acceptation de l'invitation du navigateur, on affiche « installation en cours », puis la confirmation
+// (événement « appinstalled »), avec l'endroit où trouver l'icône ; sans confirmation au bout de 25 s, de l'aide.
 function etatInstallation() {
   if (!window.__cafopInstall) {
     // Secours : l'en-tête de la page n'a pas posé l'écouteur (ne devrait pas arriver).
-    const etat = { evt: null, installee: false, abonnes: [] };
+    const etat = { evt: null, installee: false, encours: false, depuis: 0, abonnes: [] };
     const prevenir = () => etat.abonnes.slice().forEach(f => f());
-    window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); etat.evt = e; prevenir(); });
-    window.addEventListener("appinstalled", () => { etat.evt = null; etat.installee = true; prevenir(); });
+    window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); etat.evt = e; memoriserInstallFaite(false); prevenir(); });
+    window.addEventListener("appinstalled", () => { etat.evt = null; etat.installee = true; etat.encours = false; memoriserInstallFaite(true); prevenir(); });
     window.__cafopInstall = etat;
   }
   return window.__cafopInstall;
@@ -1698,6 +1718,17 @@ function useEtatInstallation() {
   return etatInstallation();
 }
 
+// Mémoire de l'appareil : l'application a déjà été installée ici (pour ne pas la reproposer sans cesse).
+const CLE_INSTALL_FAITE = "cafop_install_faite";
+const DELAI_INSTALL_LENTE = 25000; // au-delà, on suppose que l'icône n'est pas apparue et on propose de l'aide
+function installDejaFaite() {
+  try { return localStorage.getItem(CLE_INSTALL_FAITE) === "1"; } catch (e) { return false; }
+}
+function memoriserInstallFaite(oui) {
+  try { if (oui) localStorage.setItem(CLE_INSTALL_FAITE, "1"); else localStorage.removeItem(CLE_INSTALL_FAITE); } catch (e) { /* facultatif */ }
+}
+function notifierInstallation() { etatInstallation().abonnes.slice().forEach(f => f()); }
+
 // Résultat : true = installation acceptée ; false = refusée par l'utilisateur ; null = l'invitation du navigateur
 // n'a pas pu démarrer (absente, déjà utilisée, refusée par le navigateur) — on affiche alors le mode d'emploi.
 async function lancerInstallation() {
@@ -1705,16 +1736,53 @@ async function lancerInstallation() {
   const evt = etat.evt;
   if (!evt) return null;
   etat.evt = null; // l'invitation du navigateur ne peut servir qu'une seule fois
-  etat.abonnes.slice().forEach(f => f());
+  notifierInstallation();
   try {
     await evt.prompt();
     const choix = await evt.userChoice;
     const accepte = !!choix && choix.outcome === "accepted";
-    // Installation acceptée : le navigateur la termine en quelques secondes (davantage si la connexion est lente).
-    // Les boutons disparaissent tout de suite, sans attendre « appinstalled », pour qu'on ne clique pas une 2e fois.
-    if (accepte) { etat.installee = true; etat.abonnes.slice().forEach(f => f()); }
+    // Acceptée : le navigateur installe l'application (quelques secondes, davantage si la connexion est lente).
+    // « appinstalled » le confirmera ; sans nouvelle au bout de 25 s, on propose de l'aide.
+    if (accepte && !etat.installee) { etat.encours = true; etat.depuis = Date.now(); notifierInstallation(); }
     return accepte;
   } catch (e) { return null; }
+}
+
+// L'élève confirme que l'icône est bien apparue.
+function confirmerInstallation() {
+  const etat = etatInstallation();
+  etat.encours = false; etat.installee = true;
+  memoriserInstallFaite(true);
+  notifierInstallation();
+}
+// Recommencer : l'installation n'a rien donné, ou l'application a été supprimée du téléphone.
+function reessayerInstallation() {
+  const etat = etatInstallation();
+  etat.encours = false; etat.installee = false; etat.depuis = 0;
+  memoriserInstallFaite(false);
+  notifierInstallation();
+}
+
+// Redessine l'écran toutes les 2 secondes tant que `actif` est vrai (pour faire apparaître l'aide d'une installation trop lente).
+function useTicTac(actif) {
+  const [, setN] = useState(0);
+  useEffect(() => {
+    if (!actif) return undefined;
+    const iv = setInterval(() => setN(n => n + 1), 2000);
+    return () => clearInterval(iv);
+  }, [actif]);
+}
+
+async function copierTexte(texte) {
+  try { await navigator.clipboard.writeText(texte); return true; } catch (e) { /* repli ci-dessous */ }
+  try {
+    const t = document.createElement("textarea");
+    t.value = texte; t.setAttribute("readonly", ""); t.style.position = "fixed"; t.style.opacity = "0";
+    document.body.appendChild(t); t.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(t);
+    return !!ok;
+  } catch (e) { return false; }
 }
 
 function appDejaInstallee() {
@@ -1729,10 +1797,77 @@ function detecterAppareil() {
   const tactile = (navigator.maxTouchPoints || 0) > 1;
   const ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && tactile); // un iPad récent se présente comme un Mac
   const android = /Android/i.test(ua);
+  const integre = /FBAN|FBAV|FB_IAB|Instagram|MicroMessenger|TikTok|Snapchat|\bLine\/|; wv\)/i.test(ua); // navigateur intégré (Facebook, WhatsApp…)
   return {
-    ios, android,
-    integre: /FBAN|FBAV|FB_IAB|Instagram|MicroMessenger|TikTok|Snapchat|\bLine\/|; wv\)/i.test(ua), // navigateur intégré (Facebook, WhatsApp…)
+    ios, android, integre,
+    // Android : navigateurs qui n'installent pas (ou mal) les applications (Opera, UC Browser, navigateurs de marque…)
+    limite: android && !integre && /OPR\/|Opera|UCBrowser|UCWEB|MiuiBrowser|HuaweiBrowser|HeyTapBrowser|VivoBrowser|DuckDuckGo|Puffin|Silk\/|Phoenix/i.test(ua),
+    // iPhone : seul Safari propose « Sur l'écran d'accueil » de façon fiable
+    iosAutre: ios && !integre && /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua),
   };
+}
+
+function nomNavigateur(ua) {
+  const modeles = [[/SamsungBrowser\/([\d.]+)/, "Samsung Internet"], [/EdgA?\/([\d.]+)|EdgiOS\/([\d.]+)/, "Edge"], [/OPR\/([\d.]+)/, "Opera"],
+    [/UCBrowser\/([\d.]+)/, "UC Browser"], [/Firefox\/([\d.]+)|FxiOS\/([\d.]+)/, "Firefox"], [/CriOS\/([\d.]+)/, "Chrome (iPhone)"],
+    [/Chrome\/([\d.]+)/, "Chrome"], [/Version\/([\d.]+).*Safari/, "Safari"]];
+  for (const m of modeles) {
+    const r = ua.match(m[0]);
+    if (r) return m[1] + " " + (r.slice(1).find(Boolean) || "").split(".")[0];
+  }
+  return "inconnu";
+}
+function nomSysteme(ua) {
+  let r = ua.match(/Android ([\d.]+)/);
+  if (r) return "Android " + r[1];
+  r = ua.match(/OS ([\d_]+) like Mac OS X/);
+  if (r) return "iOS " + r[1].replace(/_/g, ".");
+  if (/Windows/.test(ua)) return "Windows";
+  if (/Macintosh/.test(ua)) return "Mac";
+  if (/Linux/.test(ua)) return "Linux";
+  return "inconnu";
+}
+// Android : adresse spéciale qui rouvre ce site dans Chrome (depuis WhatsApp, Facebook ou toute fenêtre intégrée
+// à une application, où l'installation est impossible). Sans Chrome, on reste sur la page.
+function lienChrome() {
+  const u = window.location;
+  return "intent://" + u.host + u.pathname + u.search + "#Intent;scheme=" + u.protocol.replace(":", "") +
+    ";package=com.android.chrome;S.browser_fallback_url=" + encodeURIComponent(u.href.split("#")[0]) + ";end";
+}
+// Un téléphone dont le navigateur est réglé sur « Version pour ordinateur » se présente comme un ordinateur.
+function modeOrdinateurSurTelephone() {
+  try {
+    const ua = navigator.userAgent || "";
+    return (navigator.maxTouchPoints || 0) > 0 && /X11|Linux|Windows/.test(ua) && !/Android|iPhone|iPad|iPod|Macintosh/.test(ua) &&
+      Math.min(window.screen.width, window.screen.height) <= 600;
+  } catch (e) { return false; }
+}
+// D'où vient le lien : un autre site, une application (WhatsApp…) ou une saisie directe. Aide à comprendre pourquoi
+// l'installation n'est pas proposée (les fenêtres intégrées aux applications ne savent pas installer).
+function origineLien() {
+  try {
+    const r = document.referrer || "";
+    if (r.indexOf("android-app://") === 0) return "l'application " + r.slice("android-app://".length).split("/")[0];
+    return r ? "un autre site" : "directement (ou depuis un message)";
+  } catch (e) { return "inconnu"; }
+}
+function typeConnexion() {
+  try {
+    const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    return c && c.effectiveType ? c.effectiveType + (c.saveData ? " (économiseur de données)" : "") : "inconnu";
+  } catch (e) { return "inconnu"; }
+}
+function verdictInstallation(etat, appareil) {
+  if (appDejaInstallee()) return "Vous utilisez déjà l'application installée.";
+  if (etat.installee || installDejaFaite()) return "L'application est déjà installée sur cet appareil : cherchez l'icône « CAFOP Composition » dans la liste de toutes vos applications.";
+  if (etat.encours) return "Installation demandée : attendez quelques secondes, puis cherchez l'icône « CAFOP Composition ».";
+  if (modeOrdinateurSurTelephone()) return "Votre téléphone affiche le site en « Version pour ordinateur » : dans le menu ⋮ de Chrome, décochez « Version pour ordinateur », puis rechargez la page.";
+  if (appareil.integre) return "Ce navigateur intégré (Facebook, WhatsApp…) ne permet pas l'installation : ouvrez ce site dans " + (appareil.ios ? "Safari" : "Chrome") + ".";
+  if (appareil.limite) return "Ce navigateur n'installe pas toujours l'application : ouvrez ce site dans Chrome.";
+  if (appareil.ios) return "Sur iPhone, il n'y a pas d'invitation automatique : utilisez Safari, Partager, puis « Sur l'écran d'accueil ».";
+  if (etat.evt) return "Votre navigateur est prêt : touchez « Installer maintenant ».";
+  if (appareil.android) return "Le navigateur n'a pas (encore) proposé l'installation. Si le lien vient de WhatsApp, de Facebook ou d'un message, ouvrez-le dans Chrome (⋮ puis « Ouvrir dans Chrome »). Sinon, patientez une minute ou rechargez la page, puis utilisez le menu ⋮ de Chrome : « Installer l'application » ou « Ajouter à l'écran d'accueil ».";
+  return "Le navigateur n'a pas (encore) proposé l'installation. Patientez une minute après l'ouverture de la page ou rechargez-la ; sinon utilisez son menu ⋮ puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».";
 }
 
 const INSTALL_ANDROID = [
@@ -1751,6 +1886,24 @@ const INSTALL_ORDINATEUR = [
   "Firefox ne sait pas installer une application sur ordinateur : ouvrez ce site dans Chrome ou Edge. (Safari sur Mac : menu Fichier > « Ajouter au Dock ».)",
 ];
 
+const AIDE_ICONE_ANDROID = [
+  "Cherchez « CAFOP Composition » dans la liste de toutes vos applications (sur l'écran d'accueil, glissez le doigt de bas en haut). Maintenez le doigt sur l'icône, puis déposez-la sur l'écran d'accueil.",
+  "Vous avez ouvert le lien depuis WhatsApp, Facebook ou un message ? Touchez ⋮ puis « Ouvrir dans Chrome » (ou « Ouvrir dans le navigateur »), et recommencez dans Chrome : l'installation ne marche pas dans ces fenêtres.",
+  "Dans Chrome : menu ⋮, « Installer l'application » (ou « Ajouter à l'écran d'accueil »), « Installer » ou « Ajouter », puis « Ajouter automatiquement » si le téléphone le propose. Si le menu propose « Ouvrir CAFOP Composition » à la place, l'application est déjà installée : touchez-le.",
+  "Rien ne s'affiche ? Votre téléphone bloque peut-être les raccourcis : ouvrez Paramètres, Applications, Chrome, Autorisations, et autorisez « Raccourcis sur l'écran d'accueil » (le nom change selon la marque). Recommencez ensuite.",
+  "Mettez Chrome à jour dans le Play Store, puis réessayez avec une bonne connexion Internet.",
+];
+const AIDE_ICONE_IPHONE = [
+  "Utilisez Safari (pas Chrome, ni le navigateur d'une autre application).",
+  "Touchez Partager (un carré avec une flèche), faites défiler le menu, touchez « Sur l'écran d'accueil », puis « Ajouter ».",
+  "L'icône peut se trouver sur une autre page de l'écran d'accueil : faites glisser l'écran vers la gauche.",
+  "Ouverte depuis l'icône, l'application peut demander de se reconnecter : c'est normal sur iPhone.",
+];
+const AIDE_ICONE_ORDINATEUR = [
+  "Chrome ou Edge : cliquez sur l'icône d'installation à droite de la barre d'adresse (un écran avec une flèche).",
+  "L'icône « CAFOP Composition » apparaît dans le menu Démarrer (Windows) ou dans Applications (Mac) ; on peut l'épingler à la barre des tâches.",
+];
+
 function EtapesInstallation({ titre, etapes }) {
   return (
     <div className="install-groupe">
@@ -1760,14 +1913,19 @@ function EtapesInstallation({ titre, etapes }) {
   );
 }
 
-function FenetreInstallation({ onFermer }) {
+function FenetreInstallation({ onFermer, aideOuverte }) {
   const etat = useEtatInstallation();
   const appareil = detecterAppareil();
   const [autres, setAutres] = useState(false);
+  const [aide, setAide] = useState(!!aideOuverte);
+  const [diag, setDiag] = useState(false);
   const [message, setMessage] = useState("");
+  const [adresseCopiee, setAdresseCopiee] = useState(false);
+  const boutonFermer = useRef(null);
   useEffect(() => {
     const f = (e) => { if (e.key === "Escape") onFermer(); };
     window.addEventListener("keydown", f);
+    if (boutonFermer.current) { try { boutonFermer.current.focus({ preventScroll: true }); } catch (e) { /* facultatif */ } }
     return () => window.removeEventListener("keydown", f);
   }, []);
 
@@ -1778,12 +1936,25 @@ function FenetreInstallation({ onFermer }) {
   ];
   const monId = appareil.ios ? "ios" : appareil.android ? "android" : "ordinateur";
   const mien = groupes.find(g => g.id === monId);
+  const etapesAide = monId === "ios" ? AIDE_ICONE_IPHONE : monId === "android" ? AIDE_ICONE_ANDROID : AIDE_ICONE_ORDINATEUR;
+  const conseil = appareil.limite
+    ? "Ce navigateur n'installe pas toujours les applications. Pour une installation sûre, ouvrez ce site dans Chrome."
+    : appareil.iosAutre ? "Sur iPhone, l'installation est la plus fiable avec Safari : ouvrez ce site dans Safari." : "";
+  const ouvrirChrome = appareil.android && !etat.evt
+    ? <div style={{ marginTop: 8 }}><a className="install-btn" href={lienChrome()}>Ouvrir dans Chrome</a></div>
+    : null;
 
   async function installer() {
     const ok = await lancerInstallation();
     if (ok) onFermer();
     else setMessage("L'installation n'a pas été lancée. Suivez les étapes ci-dessous.");
   }
+  async function copierAdresse() {
+    const ok = await copierTexte(window.location.href.split("#")[0]);
+    setAdresseCopiee(ok);
+    if (!ok) setMessage("Copie impossible : sélectionnez l'adresse dans la barre du navigateur pour la copier.");
+  }
+  function recommencer() { reessayerInstallation(); setMessage(""); }
 
   return (
     <div className="install-fond" onClick={onFermer}>
@@ -1794,6 +1965,21 @@ function FenetreInstallation({ onFermer }) {
           <div className="info-msg">
             Vous êtes dans le navigateur d'une autre application (Facebook, WhatsApp…), qui ne permet pas l'installation.
             Ouvrez d'abord ce site dans {appareil.ios ? "Safari" : "Chrome"} (menu ⋮ ou « Ouvrir dans le navigateur »).
+            {ouvrirChrome}
+          </div>
+        )}
+        {!appareil.integre && conseil && <div className="info-msg">{conseil}{ouvrirChrome}</div>}
+        {!appareil.integre && !conseil && appareil.android && !etat.evt && (
+          <div className="info-msg">
+            Pas d'invitation d'installation ? Si vous avez ouvert ce lien depuis WhatsApp, Facebook ou un message, la page est dans une fenêtre qui ne sait pas installer : ouvrez-la dans Chrome.
+            {ouvrirChrome}
+          </div>
+        )}
+        {(appareil.integre || conseil) && (
+          <div style={{ marginBottom: 12 }}>
+            <button type="button" className="linkbtn" style={{ marginLeft: 0 }} onClick={copierAdresse}>
+              {adresseCopiee ? "Adresse copiée ✔ — collez-la dans " + (appareil.ios ? "Safari" : "Chrome") : "Copier l'adresse du site"}
+            </button>
           </div>
         )}
         {etat.evt && (
@@ -1802,12 +1988,78 @@ function FenetreInstallation({ onFermer }) {
           </button>
         )}
         {message && <div className="info-msg">{message}</div>}
+        {(etat.installee || installDejaFaite()) && (
+          <div className="info-msg">
+            ✔ L'application est déjà installée sur cet appareil : ouvrez-la avec l'icône « CAFOP Composition ».{" "}
+            <button type="button" className="linkbtn" style={{ marginLeft: 0 }} onClick={recommencer}>Elle a été supprimée ? Recommencer l'installation</button>
+          </div>
+        )}
         <EtapesInstallation titre={mien.titre} etapes={mien.etapes} />
         {autres
           ? groupes.filter(g => g.id !== monId).map(g => <EtapesInstallation key={g.id} titre={g.titre} etapes={g.etapes} />)
-          : <button className="linkbtn" style={{ marginLeft: 0 }} onClick={() => setAutres(true)}>Voir les étapes pour les autres appareils</button>}
-        <button className="btn btn-outline" style={{ width: "100%", justifyContent: "center", marginTop: 16 }} onClick={onFermer} autoFocus>Fermer</button>
+          : <div className="install-lien"><button className="linkbtn" style={{ marginLeft: 0 }} onClick={() => setAutres(true)}>Voir les étapes pour les autres appareils</button></div>}
+        {aide
+          ? <EtapesInstallation titre="L'icône n'apparaît pas ?" etapes={etapesAide} />
+          : <div className="install-lien"><button className="linkbtn" style={{ marginLeft: 0 }} onClick={() => setAide(true)}>L'icône n'apparaît pas ?</button></div>}
+        {diag
+          ? <DiagnosticInstallation />
+          : <div className="install-lien"><button className="linkbtn" style={{ marginLeft: 0 }} onClick={() => setDiag(true)}>Un problème ? Afficher le diagnostic</button></div>}
+        <button ref={boutonFermer} className="btn btn-outline" style={{ width: "100%", justifyContent: "center", marginTop: 16 }} onClick={onFermer}>Fermer</button>
       </div>
+    </div>
+  );
+}
+
+// Ce que le téléphone sait faire, en clair : utile pour comprendre pourquoi l'installation ne se fait pas.
+function DiagnosticInstallation() {
+  const etat = useEtatInstallation();
+  const appareil = detecterAppareil();
+  const [sw, setSw] = useState("…");
+  const [manifeste, setManifeste] = useState("…");
+  const [copie, setCopie] = useState(false);
+  useEffect(() => {
+    let vivant = true;
+    (async () => {
+      try {
+        if (!("serviceWorker" in navigator)) { if (vivant) setSw("non géré par ce navigateur"); }
+        else {
+          const r = await navigator.serviceWorker.getRegistration();
+          if (vivant) setSw(!r ? "pas encore enregistré" : r.active ? "actif" : r.installing ? "en cours d'installation" : "enregistré");
+        }
+      } catch (e) { if (vivant) setSw("erreur"); }
+      try {
+        const rep = await fetch("manifest.webmanifest", { cache: "no-store" });
+        if (vivant) setManifeste(rep.ok ? "lu" : "introuvable (" + rep.status + ")");
+      } catch (e) { if (vivant) setManifeste("injoignable"); }
+    })();
+    return () => { vivant = false; };
+  }, []);
+  const ua = navigator.userAgent || "";
+  const lignes = [
+    ["Navigateur", nomNavigateur(ua)],
+    ["Appareil", nomSysteme(ua) + (modeOrdinateurSurTelephone() ? " (mode ordinateur)" : "")],
+    ["Page sécurisée (https)", window.isSecureContext ? "oui" : "non"],
+    ["Connexion", typeConnexion()],
+    ["Lien ouvert depuis", origineLien()],
+    ["Ouverte depuis l'icône de l'application", appDejaInstallee() ? "oui" : "non"],
+    ["Invitation d'installation du navigateur", etat.evt ? "reçue" : "pas reçue"],
+    ["Manifeste de l'application", manifeste],
+    ["Service worker", sw],
+    ["Installation déjà faite ici", (etat.installee || installDejaFaite()) ? "oui" : "non"],
+  ];
+  const verdict = verdictInstallation(etat, appareil);
+  async function copier() {
+    const ok = await copierTexte("Diagnostic d'installation (" + window.location.origin + ")\n" + lignes.map(l => l[0] + " : " + l[1]).join("\n") + "\n" + verdict);
+    setCopie(ok);
+  }
+  return (
+    <div className="install-groupe">
+      <h4>Diagnostic</h4>
+      <ul className="install-diag">{lignes.map((l, i) => <li key={i}><span>{l[0]}</span><b>{l[1]}</b></li>)}</ul>
+      <p className="install-intro" style={{ marginTop: 10, marginBottom: 6 }}><strong>{verdict}</strong></p>
+      <button type="button" className="linkbtn" style={{ marginLeft: 0 }} onClick={copier}>
+        {copie ? "Diagnostic copié ✔" : "Copier le diagnostic (à envoyer à l'administrateur)"}
+      </button>
     </div>
   );
 }
@@ -1815,9 +2067,23 @@ function FenetreInstallation({ onFermer }) {
 function BoutonInstaller({ compact }) {
   const etat = useEtatInstallation();
   const [fenetre, setFenetre] = useState(false);
-  if (etat.installee || appDejaInstallee()) return null;
+  const [aide, setAide] = useState(false);
+  useTicTac(!!etat.encours);
+  if (appDejaInstallee()) return null;
+  if (etat.installee) return compact ? null : <span className="install-etat">✔ Application installée</span>;
+  if (etat.encours) {                                      // l'élève a accepté : on attend la confirmation du navigateur
+    const lente = Date.now() - etat.depuis > DELAI_INSTALL_LENTE;
+    return (
+      <>
+        <span className="install-etat">Installation en cours…</span>
+        {lente && <button type="button" className="linkbtn" onClick={() => { setAide(true); setFenetre(true); }}>L'icône n'apparaît pas ?</button>}
+        {fenetre && <FenetreInstallation aideOuverte={aide} onFermer={() => setFenetre(false)} />}
+      </>
+    );
+  }
 
   async function cliquer() {
+    setAide(false);
     if (etat.evt) {                                       // Chrome, Edge, Android : invitation directe du navigateur
       const resultat = await lancerInstallation();
       if (resultat === null) setFenetre(true);            // elle n'a pas pu démarrer : mode d'emploi pas à pas
@@ -1834,15 +2100,16 @@ function BoutonInstaller({ compact }) {
         </svg>
         {compact ? "Installer" : "Installer l'application"}
       </button>
-      {fenetre && <FenetreInstallation onFermer={() => setFenetre(false)} />}
+      {fenetre && <FenetreInstallation aideOuverte={aide} onFermer={() => setFenetre(false)} />}
     </>
   );
 }
 
 // Bandeau « Installer l'application », sous la barre du haut des écrans d'accueil (liste des examens de l'élève,
 // liste des examens de l'enseignant) : c'est là qu'on arrive juste après la connexion ou l'inscription, quand le bouton
-// de l'écran de connexion n'est plus à l'écran. Il disparaît dès que l'application est installée ; « Plus tard » le
-// masque 7 jours (le bouton « Installer » de la barre du haut reste, lui, toujours disponible).
+// de l'écran de connexion n'est plus à l'écran. Il suit l'installation : « en cours », puis « installée » avec
+// l'endroit où trouver l'icône, et de l'aide si l'icône n'apparaît pas. « Plus tard » le masque 7 jours (le bouton
+// « Installer » de la barre du haut reste, lui, toujours disponible).
 const CLE_BANDEAU_INSTALL = "cafop_bandeau_install_masque_jusqua";
 const DUREE_MASQUE_BANDEAU = 7 * 24 * 60 * 60 * 1000;
 function bandeauInstallMasque() {
@@ -1851,22 +2118,66 @@ function bandeauInstallMasque() {
 function BandeauInstallation() {
   const etat = useEtatInstallation();
   const [masque, setMasque] = useState(bandeauInstallMasque);
-  if (masque || etat.installee || appDejaInstallee()) return null;
+  const [ferme, setFerme] = useState(false);
+  const [fenetre, setFenetre] = useState(false);
+  useTicTac(!!etat.encours);
+  if (appDejaInstallee() || ferme) return null;
   const appareil = detecterAppareil();
+  const mobile = appareil.ios || appareil.android;
+  const cet = mobile ? "votre téléphone" : "votre ordinateur";
+  const ouvrir = mobile ? "sur votre écran d'accueil ou dans la liste de toutes vos applications" : "dans le menu Démarrer ou la liste de vos applications";
   function plusTard() {
     try { localStorage.setItem(CLE_BANDEAU_INSTALL, String(Date.now() + DUREE_MASQUE_BANDEAU)); } catch (e) { /* stockage indisponible : masqué pour cette visite seulement */ }
     setMasque(true);
   }
-  return (
-    <div className="install-bandeau" role="region" aria-label="Installer l'application">
-      <div className="install-bandeau-texte">
-        <strong>Installez l'application</strong>
-        {appareil.integre
-          ? "Ce site est ouvert dans une autre application (Facebook, WhatsApp…) : ouvrez-le d'abord dans " + (appareil.ios ? "Safari" : "Chrome") + " pour pouvoir l'installer."
-          : "Une icône sur votre écran d'accueil : vous retrouvez la plateforme en un seul geste, sans retaper l'adresse."}
-      </div>
-      <BoutonInstaller />
+  const lienAide = (texte) => <button type="button" className="linkbtn" onClick={() => setFenetre(true)}>{texte}</button>;
+
+  let classe = "", titre, texte, actions = null;
+  if (etat.installee) {
+    classe = " reussi";
+    titre = "✔ Application installée";
+    texte = "Ouvrez-la avec l'icône « CAFOP Composition », " + ouvrir + ".";
+    actions = <>{lienAide("Je ne vois pas l'icône")}<button type="button" className="linkbtn" onClick={() => setFerme(true)}>OK</button></>;
+  } else if (etat.encours) {
+    classe = " attente";
+    titre = "Installation en cours…";
+    if (Date.now() - etat.depuis <= DELAI_INSTALL_LENTE) {
+      texte = "Patientez quelques secondes : l'icône « CAFOP Composition » va apparaître sur " + cet + ".";
+    } else {
+      texte = "L'icône n'est pas encore apparue ? Suivez l'aide, ou réessayez.";
+      actions = <>{lienAide("Voir comment faire")}
+        <button type="button" className="linkbtn" onClick={reessayerInstallation}>Réessayer</button>
+        <button type="button" className="linkbtn" onClick={confirmerInstallation}>C'est fait</button></>;
+    }
+  } else if (masque) {
+    return null;
+  } else if (installDejaFaite()) {
+    classe = " reussi";
+    titre = "L'application est déjà installée sur " + cet;
+    texte = "Ouvrez-la avec l'icône « CAFOP Composition » (" + ouvrir + ") : c'est plus rapide.";
+    actions = <>{lienAide("Je ne vois pas l'icône")}<button type="button" className="linkbtn" onClick={plusTard}>OK</button></>;
+  } else {
+    titre = "Installez l'application";
+    texte = appareil.integre
+      ? "Ce site est ouvert dans une autre application (Facebook, WhatsApp…) : ouvrez-le d'abord dans " + (appareil.ios ? "Safari" : "Chrome") + " pour pouvoir l'installer."
+      : appareil.limite ? "Ce navigateur n'installe pas toujours les applications : pour une installation sûre, ouvrez ce site dans Chrome."
+      : appareil.iosAutre ? "Sur iPhone, utilisez Safari pour installer l'application."
+      : "Une icône sur votre écran d'accueil : vous retrouvez la plateforme en un seul geste, sans retaper l'adresse.";
+    const lienDansChrome = (classe) => <a className={classe} href={lienChrome()}>Ouvrir dans Chrome</a>;
+    actions = <>
+      {appareil.integre && appareil.android ? lienDansChrome("install-btn") : <BoutonInstaller />}
+      {appareil.limite && lienDansChrome("linkbtn")}
       <button type="button" className="linkbtn" onClick={plusTard}>Plus tard</button>
+    </>;
+  }
+  return (
+    <div className={"install-bandeau" + classe} role="region" aria-label="Installer l'application">
+      <div className="install-bandeau-texte">
+        <strong>{titre}</strong>
+        {texte}
+      </div>
+      {actions && <div className="install-bandeau-actions">{actions}</div>}
+      {fenetre && <FenetreInstallation aideOuverte onFermer={() => setFenetre(false)} />}
     </div>
   );
 }
