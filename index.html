@@ -207,6 +207,12 @@ table.results tr:hover{background:var(--paper);}
 .install-btn:hover{background:var(--line-soft); border-color:var(--ink);}
 .install-btn svg{width:16px; height:16px; flex-shrink:0;}
 .install-btn.compact{padding:4px 10px; font-size:.78rem; margin-left:10px;}
+.install-bandeau{display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:11px 34px; background:var(--accent-soft); border-bottom:1px solid var(--line); color:var(--ink-soft); font-size:.85rem; line-height:1.4;}
+.install-bandeau-texte{flex:1 1 230px; min-width:0;}
+.install-bandeau-texte strong{display:block; color:var(--ink); font-size:.92rem;}
+.install-bandeau .install-btn{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600;}
+.install-bandeau .install-btn:hover{background:var(--accent-deep); border-color:var(--accent-deep);}
+.install-bandeau .linkbtn{margin-left:0;}
 .install-fond{position:fixed; top:0; right:0; bottom:0; left:0; z-index:3000; background:rgba(15,22,40,.55); display:flex; align-items:center; justify-content:center; padding:16px;}
 .install-fenetre{background:var(--surface); color:var(--ink); border-radius:6px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; padding:26px 26px 22px; box-shadow:0 20px 60px rgba(0,0,0,.35); text-align:left;}
 .install-fenetre h3{margin:0 0 8px; font-size:1.2rem;}
@@ -224,6 +230,7 @@ table.results tr:hover{background:var(--paper);}
   .who .install-btn.compact{margin:0;}
   .who .linkbtn{margin-left:0;}
   .install-fenetre{padding:22px 18px 18px;}
+  .install-bandeau{padding:10px 16px;}
 }
 
 /* ============================================================
@@ -1666,7 +1673,8 @@ function LoginScreen({ onLogin, messageInitial }) {
 // (window.__cafopInstall) pour qu'on puisse le déclencher depuis notre bouton « Installer l'application ».
 // iPhone/iPad (Safari) et Firefox n'ont pas cette invitation automatique : on affiche alors le mode
 // d'emploi adapté à l'appareil. Le bouton n'apparaît ni dans l'application déjà installée, ni pendant
-// une composition : il n'est placé que sur l'écran de connexion et dans la barre du haut des listes.
+// une composition : il est placé sur l'écran de connexion, dans la barre du haut et, juste en dessous, dans un
+// bandeau des écrans d'accueil (listes d'examens) — là où l'on arrive après la connexion ou l'inscription.
 function etatInstallation() {
   if (!window.__cafopInstall) {
     // Secours : l'en-tête de la page n'a pas posé l'écouteur (ne devrait pas arriver).
@@ -1690,17 +1698,23 @@ function useEtatInstallation() {
   return etatInstallation();
 }
 
+// Résultat : true = installation acceptée ; false = refusée par l'utilisateur ; null = l'invitation du navigateur
+// n'a pas pu démarrer (absente, déjà utilisée, refusée par le navigateur) — on affiche alors le mode d'emploi.
 async function lancerInstallation() {
   const etat = etatInstallation();
   const evt = etat.evt;
-  if (!evt) return false;
+  if (!evt) return null;
   etat.evt = null; // l'invitation du navigateur ne peut servir qu'une seule fois
   etat.abonnes.slice().forEach(f => f());
   try {
     await evt.prompt();
     const choix = await evt.userChoice;
-    return !!choix && choix.outcome === "accepted";
-  } catch (e) { return false; }
+    const accepte = !!choix && choix.outcome === "accepted";
+    // Installation acceptée : le navigateur la termine en quelques secondes (davantage si la connexion est lente).
+    // Les boutons disparaissent tout de suite, sans attendre « appinstalled », pour qu'on ne clique pas une 2e fois.
+    if (accepte) { etat.installee = true; etat.abonnes.slice().forEach(f => f()); }
+    return accepte;
+  } catch (e) { return null; }
 }
 
 function appDejaInstallee() {
@@ -1804,7 +1818,11 @@ function BoutonInstaller({ compact }) {
   if (etat.installee || appDejaInstallee()) return null;
 
   async function cliquer() {
-    if (etat.evt) { await lancerInstallation(); return; } // Chrome, Edge, Android : invitation directe du navigateur
+    if (etat.evt) {                                       // Chrome, Edge, Android : invitation directe du navigateur
+      const resultat = await lancerInstallation();
+      if (resultat === null) setFenetre(true);            // elle n'a pas pu démarrer : mode d'emploi pas à pas
+      return;
+    }
     setFenetre(true);                                     // sinon : mode d'emploi pas à pas
   }
 
@@ -1818,6 +1836,38 @@ function BoutonInstaller({ compact }) {
       </button>
       {fenetre && <FenetreInstallation onFermer={() => setFenetre(false)} />}
     </>
+  );
+}
+
+// Bandeau « Installer l'application », sous la barre du haut des écrans d'accueil (liste des examens de l'élève,
+// liste des examens de l'enseignant) : c'est là qu'on arrive juste après la connexion ou l'inscription, quand le bouton
+// de l'écran de connexion n'est plus à l'écran. Il disparaît dès que l'application est installée ; « Plus tard » le
+// masque 7 jours (le bouton « Installer » de la barre du haut reste, lui, toujours disponible).
+const CLE_BANDEAU_INSTALL = "cafop_bandeau_install_masque_jusqua";
+const DUREE_MASQUE_BANDEAU = 7 * 24 * 60 * 60 * 1000;
+function bandeauInstallMasque() {
+  try { return Number(localStorage.getItem(CLE_BANDEAU_INSTALL) || 0) > Date.now(); } catch (e) { return false; }
+}
+function BandeauInstallation() {
+  const etat = useEtatInstallation();
+  const [masque, setMasque] = useState(bandeauInstallMasque);
+  if (masque || etat.installee || appDejaInstallee()) return null;
+  const appareil = detecterAppareil();
+  function plusTard() {
+    try { localStorage.setItem(CLE_BANDEAU_INSTALL, String(Date.now() + DUREE_MASQUE_BANDEAU)); } catch (e) { /* stockage indisponible : masqué pour cette visite seulement */ }
+    setMasque(true);
+  }
+  return (
+    <div className="install-bandeau" role="region" aria-label="Installer l'application">
+      <div className="install-bandeau-texte">
+        <strong>Installez l'application</strong>
+        {appareil.integre
+          ? "Ce site est ouvert dans une autre application (Facebook, WhatsApp…) : ouvrez-le d'abord dans " + (appareil.ios ? "Safari" : "Chrome") + " pour pouvoir l'installer."
+          : "Une icône sur votre écran d'accueil : vous retrouvez la plateforme en un seul geste, sans retaper l'adresse."}
+      </div>
+      <BoutonInstaller />
+      <button type="button" className="linkbtn" onClick={plusTard}>Plus tard</button>
+    </div>
   );
 }
 
@@ -3641,6 +3691,7 @@ function EspaceEnseignant({ session, onDeconnexion }) {
   return (
     <>
       <TopBar session={session} onDeconnexion={onDeconnexion} />
+      <BandeauInstallation />
       <div className="container">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 10 }}>
           <h2 style={{ marginBottom: 0 }}>Mes examens</h2>
@@ -4544,6 +4595,7 @@ function EspaceEleve({ session, onDeconnexion }) {
   return (
     <>
       <TopBar session={session} onDeconnexion={onDeconnexion} />
+      <BandeauInstallation />
       <div className="container">
         <h2 style={{ marginBottom: 18 }}>Examens disponibles</h2>
         {erreurListe && <div className="error-msg">{erreurListe} <button className="linkbtn" onClick={recharger}>Réessayer</button></div>}
